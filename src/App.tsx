@@ -752,12 +752,14 @@ export default function App() {
       console.warn('Failed to remove admin user from localStorage', e);
     }
     setIsAdminMode(false);
+    fetchStoreData(true);
     showToast('Admin session logged out');
   };
 
   const handleToggleAdminMode = () => {
     if (isAdminMode) {
       setIsAdminMode(false);
+      fetchStoreData(true);
     } else {
       if (adminUser) {
         setIsAdminMode(true);
@@ -779,6 +781,9 @@ export default function App() {
             fetchStoreData(true);
           }}
           onRefreshCustomerStore={() => fetchStoreData(true)}
+          onSyncProducts={(allProducts) => {
+            setProducts(allProducts.filter(p => p.isEnabled === true));
+          }}
         />
         <AdminAuthModal
           isOpen={adminAuthModalOpen}

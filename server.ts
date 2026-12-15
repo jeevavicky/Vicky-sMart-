@@ -23,9 +23,18 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
+  app.set("etag", false);
   app.use(compression());
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
+
+  // Prevent browser/Safari/proxy caching on all live API endpoints
+  app.use("/api", (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    next();
+  });
 
   // Graceful JSON payload error handler
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -503,17 +512,28 @@ async function startServer() {
     res.status(201).json(newProd);
   });
 
+  const parseBooleanFlag = (val: unknown, fallback: boolean): boolean => {
+    if (typeof val === "boolean") return val;
+    if (typeof val === "string") {
+      const normalized = val.trim().toLowerCase();
+      if (normalized === "true" || normalized === "1") return true;
+      if (normalized === "false" || normalized === "0") return false;
+    }
+    if (typeof val === "number") return val !== 0;
+    return fallback;
+  };
+
   app.post("/api/products/bulk-enabled", (req, res) => {
-    const { isEnabled, category, productIds } = req.body;
-    const targetEnabled = Boolean(isEnabled);
+    const { isEnabled, category, productIds } = req.body || {};
+    const targetEnabled = parseBooleanFlag(isEnabled, true);
     const idSet = Array.isArray(productIds) && productIds.length > 0
-      ? new Set(productIds.map((id: unknown) => String(id)))
+      ? new Set(productIds.map((id: unknown) => String(id).trim()))
       : null;
     let updatedCount = 0;
 
     products = products.map((p) => {
       if (idSet) {
-        if (!idSet.has(String(p.id))) return p;
+        if (!idSet.has(String(p.id).trim())) return p;
         updatedCount++;
         return { ...p, isEnabled: targetEnabled };
       }
@@ -530,12 +550,14 @@ async function startServer() {
       success: true,
       isEnabled: targetEnabled,
       updatedCount,
+      enabledCount: products.filter(p => p.isEnabled === true).length,
       totalCount: products.length
     });
   });
 
   app.put("/api/products/:id", (req, res) => {
-    const index = products.findIndex(p => p.id === req.params.id);
+    const targetId = String(req.params.id).trim();
+    const index = products.findIndex(p => String(p.id).trim() === targetId);
     if (index === -1) {
       return res.status(404).json({ error: "Product not found" });
     }
@@ -546,7 +568,9 @@ async function startServer() {
       price: Number(req.body.price ?? products[index].price),
       mrp: Number(req.body.mrp ?? products[index].mrp),
       stock: Number(req.body.stock ?? products[index].stock),
-      isEnabled: req.body.isEnabled !== undefined ? Boolean(req.body.isEnabled) : products[index].isEnabled
+      isEnabled: req.body.isEnabled !== undefined
+        ? parseBooleanFlag(req.body.isEnabled, products[index].isEnabled === true)
+        : products[index].isEnabled
     };
 
     saveProductVisibility(products);
@@ -555,14 +579,22 @@ async function startServer() {
   });
 
   const handleToggleProductEnabled = (req: express.Request, res: express.Response) => {
-    const product = products.find(p => String(p.id) === String(req.params.id));
+    const targetId = String(req.params.id).trim();
+    const product = products.find(p => String(p.id).trim() === targetId);
     if (!product) {
       return res.status(404).json({ error: "Product not found" });
     }
 
-    product.isEnabled = req.body && req.body.isEnabled !== undefined
-      ? Boolean(req.body.isEnabled)
+    const rawNext = req.body && req.body.isEnabled !== undefined
+      ? req.body.isEnabled
+      : req.query && req.query.isEnabled !== undefined
+      ? req.query.isEnabled
+      : undefined;
+
+    product.isEnabled = rawNext !== undefined
+      ? parseBooleanFlag(rawNext, !(product.isEnabled === true))
       : !(product.isEnabled === true);
+
     saveProductVisibility(products);
     syncCategoryCounts();
     res.json(product);
@@ -570,6 +602,7 @@ async function startServer() {
 
   app.patch("/api/products/:id/enabled", handleToggleProductEnabled);
   app.post("/api/products/:id/enabled", handleToggleProductEnabled);
+  app.put("/api/products/:id/enabled", handleToggleProductEnabled);
 
   app.patch("/api/products/:id/stock", (req, res) => {
     const product = products.find(p => p.id === req.params.id);

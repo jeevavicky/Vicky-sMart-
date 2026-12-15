@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Product, Category, Coupon, Order, Customer, StoreSettings, AdminStats, OrderStatus, AdminUser, BannerSlide,
   QuadCardGroup, QuadTile, SliderConfig, SliderBanner, HomepageSectionKey, ApprovedDeliveryPincode, DeliveryRider,
@@ -25,18 +25,22 @@ interface AdminDashboardProps {
   onLogoutAdmin?: () => void;
   onExitAdmin: () => void;
   onRefreshCustomerStore: () => void;
+  onSyncProducts?: (allProducts: Product[]) => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   currentAdmin,
   onLogoutAdmin,
   onExitAdmin,
-  onRefreshCustomerStore
+  onRefreshCustomerStore,
+  onSyncProducts
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'categories' | 'banners' | 'showcase' | 'orders' | 'riders' | 'customers' | 'coupons' | 'pincodes' | 'suggestions' | 'reports' | 'settings' | 'superadmin'>('overview');
 
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const productsRef = useRef<Product[]>([]);
+  productsRef.current = products;
   const [categories, setCategories] = useState<Category[]>([]);
   const [banners, setBanners] = useState<BannerSlide[]>([]);
   const [quadGroups, setQuadGroups] = useState<QuadCardGroup[]>([]);
@@ -1006,21 +1010,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setShowAddProductModal(true);
   };
 
+  const syncAdminProductsLocally = (nextProducts: Product[]) => {
+    productsRef.current = nextProducts;
+    setProducts(nextProducts);
+    setCategories(prevCats =>
+      prevCats.map(cat => ({
+        ...cat,
+        itemCount: nextProducts.filter(
+          p => p.isEnabled === true && p.category.toLowerCase() === cat.name.toLowerCase()
+        ).length
+      }))
+    );
+    if (onSyncProducts) {
+      onSyncProducts(nextProducts);
+    }
+  };
+
   const handleToggleProductEnabled = async (prod: Product, explicitNext?: boolean) => {
     if (togglingProductIds[prod.id]) return;
-    const prevEnabled = prod.isEnabled === true;
+    const currentItem = productsRef.current.find(p => p.id === prod.id) || prod;
+    const prevEnabled = currentItem.isEnabled === true;
     const nextEnabled = explicitNext !== undefined ? explicitNext : !prevEnabled;
 
     // Optimistic UI update so the switch/button responds instantly
     setTogglingProductIds(prev => ({ ...prev, [prod.id]: true }));
-    setProducts(prev => prev.map(p => (p.id === prod.id ? { ...p, isEnabled: nextEnabled } : p)));
+    const optimisticList = productsRef.current.map(p =>
+      p.id === prod.id ? { ...p, isEnabled: nextEnabled } : p
+    );
+    syncAdminProductsLocally(optimisticList);
+    setEditingProduct(prev => (prev && prev.id === prod.id ? { ...prev, isEnabled: nextEnabled } : prev));
 
     try {
       const updated = await api.toggleProductEnabled(prod.id, nextEnabled);
       const finalEnabled = updated?.isEnabled !== undefined ? Boolean(updated.isEnabled) : nextEnabled;
-      setProducts(prev => prev.map(p => (p.id === prod.id ? { ...p, ...updated, isEnabled: finalEnabled } : p)));
-      api.getCategories().then(setCategories).catch(() => {});
-      onRefreshCustomerStore();
+      const confirmedList = productsRef.current.map(p =>
+        p.id === prod.id ? { ...p, ...updated, isEnabled: finalEnabled } : p
+      );
+      syncAdminProductsLocally(confirmedList);
+      setEditingProduct(prev => (prev && prev.id === prod.id ? { ...prev, ...updated, isEnabled: finalEnabled } : prev));
       showAdminToast(
         finalEnabled
           ? `"${prod.name}" enabled — now live on customer store!`
@@ -1029,7 +1056,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       );
     } catch (err: any) {
       // Revert optimistic state on failure
-      setProducts(prev => prev.map(p => (p.id === prod.id ? { ...p, isEnabled: prevEnabled } : p)));
+      const revertedList = productsRef.current.map(p =>
+        p.id === prod.id ? { ...p, isEnabled: prevEnabled } : p
+      );
+      syncAdminProductsLocally(revertedList);
+      setEditingProduct(prev => (prev && prev.id === prod.id ? { ...prev, isEnabled: prevEnabled } : prev));
       showAdminToast(err?.message || 'Failed to update product visibility. Please retry.', 'error');
     } finally {
       setTogglingProductIds(prev => {
@@ -1050,15 +1081,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!ids.length || bulkEnableBusy) return;
     setBulkEnableBusy(true);
     const idSet = new Set(ids);
-    const previousSnapshot = products.map(p => (idSet.has(p.id) ? { id: p.id, isEnabled: p.isEnabled === true } : null)).filter(Boolean) as { id: string; isEnabled: boolean }[];
+    const previousSnapshot = productsRef.current
+      .map(p => (idSet.has(p.id) ? { id: p.id, isEnabled: p.isEnabled === true } : null))
+      .filter(Boolean) as { id: string; isEnabled: boolean }[];
 
     // Optimistic update
-    setProducts(prev => prev.map(p => (idSet.has(p.id) ? { ...p, isEnabled: targetEnabled } : p)));
+    const optimisticList = productsRef.current.map(p => (idSet.has(p.id) ? { ...p, isEnabled: targetEnabled } : p));
+    syncAdminProductsLocally(optimisticList);
     try {
       const res = await api.bulkSetProductsEnabled(targetEnabled, { productIds: ids });
       setSelectedProductIds(prev => prev.filter(id => !idSet.has(id)));
-      api.getCategories().then(setCategories).catch(() => {});
-      onRefreshCustomerStore();
       showAdminToast(
         targetEnabled
           ? `Enabled ${res.updatedCount.toLocaleString()} ${label || 'products'} — now visible on customer store!`
@@ -1067,7 +1099,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       );
     } catch (err: any) {
       const revertMap = new Map(previousSnapshot.map(item => [item.id, item.isEnabled]));
-      setProducts(prev => prev.map(p => (revertMap.has(p.id) ? { ...p, isEnabled: revertMap.get(p.id) } : p)));
+      const revertedList = productsRef.current.map(p => (revertMap.has(p.id) ? { ...p, isEnabled: revertMap.get(p.id) } : p));
+      syncAdminProductsLocally(revertedList);
       showAdminToast(err?.message || 'Failed to update selected products.', 'error');
     } finally {
       setBulkEnableBusy(false);
@@ -1086,17 +1119,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       destructive: !targetEnabled,
       onConfirm: async () => {
         const res = await api.bulkSetProductsEnabled(targetEnabled, scopeCategory);
-        setProducts(prev =>
-          prev.map(p => {
-            if (scopeCategory && p.category.toLowerCase() !== scopeCategory.toLowerCase()) {
-              return p;
-            }
-            return { ...p, isEnabled: targetEnabled };
-          })
-        );
+        const nextList = productsRef.current.map(p => {
+          if (scopeCategory && p.category.toLowerCase() !== scopeCategory.toLowerCase()) {
+            return p;
+          }
+          return { ...p, isEnabled: targetEnabled };
+        });
+        syncAdminProductsLocally(nextList);
         setSelectedProductIds([]);
-        api.getCategories().then(setCategories).catch(() => {});
-        onRefreshCustomerStore();
         showAdminToast(
           targetEnabled
             ? `Enabled ${res.updatedCount.toLocaleString()} products on the customer store!`
@@ -2334,7 +2364,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 aria-checked={isLive}
                                 aria-label={isLive ? `Disable ${p.name}` : `Enable ${p.name}`}
                                 disabled={isToggling}
-                                onClick={() => handleToggleProductEnabled(p)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleProductEnabled(p, !isLive);
+                                }}
                                 className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-60 ${
                                   isLive
                                     ? 'bg-emerald-600 border-emerald-700'
@@ -2351,8 +2384,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 type="button"
                                 disabled={isToggling}
-                                onClick={() => handleToggleProductEnabled(p, !isLive)}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition-all cursor-pointer shrink-0 disabled:opacity-60 ${
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleProductEnabled(p, !isLive);
+                                }}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold border transition-all cursor-pointer shrink-0 disabled:opacity-60 ${
                                   isLive
                                     ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
                                     : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700 shadow-2xs'
@@ -2360,7 +2396,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 title={isLive ? 'Click to disable and hide from customer page' : 'Click to enable and show on customer page'}
                               >
                                 {isToggling ? (
-                                  <span>...</span>
+                                  <span>Saving...</span>
                                 ) : isLive ? (
                                   <>
                                     <EyeOff className="w-3 h-3" />
@@ -2435,7 +2471,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <button
                               type="button"
                               disabled={isToggling}
-                              onClick={() => handleToggleProductEnabled(p, !isLive)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleProductEnabled(p, !isLive);
+                              }}
                               className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold transition-all border cursor-pointer disabled:opacity-60 inline-flex items-center gap-1 ${
                                 isLive
                                   ? 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300'
@@ -6439,6 +6478,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     type="number"
                     required
                     min={0}
+                    step="any"
                     value={productForm.price}
                     onChange={(e) => setProductForm({ ...productForm, price: Number(e.target.value) })}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold text-emerald-800 focus:ring-2 focus:ring-emerald-600 focus:outline-none"
@@ -6450,6 +6490,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <input
                     type="number"
                     min={0}
+                    step="any"
                     value={productForm.mrp}
                     onChange={(e) => setProductForm({ ...productForm, mrp: Number(e.target.value) })}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 font-bold focus:ring-2 focus:ring-emerald-600 focus:outline-none"
@@ -6510,7 +6551,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setProductForm({ ...productForm, isEnabled: true })}
+                    onClick={() => {
+                      setProductForm({ ...productForm, isEnabled: true });
+                      if (editingProduct) {
+                        handleToggleProductEnabled(editingProduct, true);
+                      }
+                    }}
                     className={`py-2 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                       productForm.isEnabled !== false
                         ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
@@ -6522,7 +6568,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setProductForm({ ...productForm, isEnabled: false })}
+                    onClick={() => {
+                      setProductForm({ ...productForm, isEnabled: false });
+                      if (editingProduct) {
+                        handleToggleProductEnabled(editingProduct, false);
+                      }
+                    }}
                     className={`py-2 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                       productForm.isEnabled === false
                         ? 'bg-rose-600 text-white border-rose-700 shadow-xs'

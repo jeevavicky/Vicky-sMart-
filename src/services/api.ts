@@ -1,5 +1,46 @@
 import { Product, Category, Coupon, Order, Customer, StoreSettings, AdminStats, AdminUser, BannerSlide, QuadCardGroup, SliderConfig, DeliveryRider, CustomerSuggestion } from '../types';
 
+const LOCAL_VISIBILITY_KEY = 'vickys_mart_product_visibility_v1';
+
+function readLocalVisibilityMap(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(LOCAL_VISIBILITY_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalVisibilityMap(map: Record<string, boolean>) {
+  try {
+    localStorage.setItem(LOCAL_VISIBILITY_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function setLocalProductVisibility(id: string, isEnabled: boolean) {
+  const map = readLocalVisibilityMap();
+  if (isEnabled) {
+    map[id] = true;
+  } else {
+    delete map[id];
+  }
+  writeLocalVisibilityMap(map);
+}
+
+function syncLocalVisibilityFromProducts(list: Product[]) {
+  const map: Record<string, boolean> = {};
+  for (const p of list) {
+    if (p.isEnabled === true) {
+      map[p.id] = true;
+    }
+  }
+  writeLocalVisibilityMap(map);
+}
+
 async function fetchJsonWithRetry<T>(url: string, init?: RequestInit, retries = 2): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -10,7 +51,11 @@ async function fetchJsonWithRetry<T>(url: string, init?: RequestInit, retries = 
           await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
           continue;
         }
-        throw new Error(`HTTP ${res.status} fetching ${url}`);
+        const contentType = res.headers.get('content-type') || '';
+        const errBody = contentType.includes('application/json')
+          ? await res.json().catch(() => null)
+          : null;
+        throw new Error(errBody?.error || `HTTP ${res.status} fetching ${url}`);
       }
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
@@ -214,71 +259,79 @@ export const api = {
       if (params?.featured) query.append('featured', 'true');
       if (params?.offer) query.append('offer', 'true');
       if (params?.includeDisabled) query.append('includeDisabled', 'true');
+      query.append('_t', String(Date.now()));
 
-      return await fetchJsonWithRetry<Product[]>(`/api/products?${query.toString()}`);
+      const result = await fetchJsonWithRetry<Product[]>(`/api/products?${query.toString()}`);
+      if (!params?.category && !params?.search && !params?.featured && !params?.offer) {
+        syncLocalVisibilityFromProducts(result);
+      }
+      return result;
     } catch (e) {
-      console.warn('API fetch products failed', e);
+      console.warn('API fetch products failed, applying local visibility cache', e);
       const { INITIAL_PRODUCTS } = await import('../data/initialData');
+      const localMap = readLocalVisibilityMap();
+      const hydrated = INITIAL_PRODUCTS.map(p => ({
+        ...p,
+        isEnabled: localMap[p.id] === true ? true : p.isEnabled === true
+      }));
       return params?.includeDisabled
-        ? INITIAL_PRODUCTS
-        : INITIAL_PRODUCTS.filter(p => p.isEnabled === true);
+        ? hydrated
+        : hydrated.filter(p => p.isEnabled === true);
     }
   },
 
   async addProduct(product: Partial<Product>): Promise<Product> {
-    const res = await fetch('/api/products', {
+    const created = await fetchJsonWithRetry<Product>('/api/products', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(product)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Failed to add product' }));
-      throw new Error(err.error || 'Failed to add product');
+    }, 1);
+    if (created?.id) {
+      setLocalProductVisibility(created.id, created.isEnabled === true);
     }
-    return await res.json();
+    return created;
   },
 
   async updateProduct(id: string, product: Partial<Product>): Promise<Product> {
-    const res = await fetch(`/api/products/${id}`, {
+    const updated = await fetchJsonWithRetry<Product>(`/api/products/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(product)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Failed to update product' }));
-      throw new Error(err.error || 'Failed to update product');
+    }, 1);
+    if (updated?.id && updated.isEnabled !== undefined) {
+      setLocalProductVisibility(updated.id, updated.isEnabled === true);
     }
-    return await res.json();
+    return updated;
   },
 
   async toggleProductEnabled(id: string, isEnabled: boolean): Promise<Product> {
     const encodedId = encodeURIComponent(id);
-    const tryToggle = async (url: string, method: 'POST' | 'PATCH' | 'PUT') => {
-      const res = await fetch(url, {
-        method,
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isEnabled })
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (!res.ok || !contentType.includes('application/json')) {
-        const err = contentType.includes('application/json')
-          ? await res.json().catch(() => ({ error: 'Failed to toggle product visibility' }))
-          : { error: `HTTP ${res.status}` };
-        throw new Error(err.error || 'Failed to toggle product visibility');
-      }
-      return (await res.json()) as Product;
-    };
+    const body = JSON.stringify({ isEnabled: Boolean(isEnabled) });
+    const headers = { 'Content-Type': 'application/json' };
 
-    try {
-      return await tryToggle(`/api/products/${encodedId}/enabled`, 'POST');
-    } catch {
+    const attempts: Array<{ url: string; method: 'POST' | 'PATCH' | 'PUT' }> = [
+      { url: `/api/products/${encodedId}/enabled`, method: 'POST' },
+      { url: `/api/products/${encodedId}/enabled`, method: 'PATCH' },
+      { url: `/api/products/${encodedId}`, method: 'PUT' }
+    ];
+
+    let lastError: unknown;
+    for (const attempt of attempts) {
       try {
-        return await tryToggle(`/api/products/${encodedId}/enabled`, 'PATCH');
-      } catch {
-        return await tryToggle(`/api/products/${encodedId}`, 'PUT');
+        const updated = await fetchJsonWithRetry<Product>(
+          attempt.url,
+          { method: attempt.method, headers, body },
+          2
+        );
+        const finalEnabled = updated?.isEnabled !== undefined ? Boolean(updated.isEnabled) : Boolean(isEnabled);
+        setLocalProductVisibility(id, finalEnabled);
+        return { ...updated, isEnabled: finalEnabled };
+      } catch (err) {
+        lastError = err;
       }
     }
+
+    throw lastError instanceof Error ? lastError : new Error('Failed to update product visibility');
   },
 
   async bulkSetProductsEnabled(
@@ -288,26 +341,43 @@ export const api = {
     success: boolean;
     isEnabled: boolean;
     updatedCount: number;
+    enabledCount?: number;
     totalCount: number;
   }> {
     const payload = typeof categoryOrOptions === 'string'
-      ? { isEnabled, category: categoryOrOptions }
-      : { isEnabled, ...(categoryOrOptions || {}) };
+      ? { isEnabled: Boolean(isEnabled), category: categoryOrOptions }
+      : { isEnabled: Boolean(isEnabled), ...(categoryOrOptions || {}) };
 
-    const res = await fetch('/api/products/bulk-enabled', {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('application/json')) {
-      const err = contentType.includes('application/json')
-        ? await res.json().catch(() => ({ error: 'Failed to update products visibility' }))
-        : { error: 'Failed to update products visibility' };
-      throw new Error(err.error || 'Failed to update products visibility');
+    const result = await fetchJsonWithRetry<{
+      success: boolean;
+      isEnabled: boolean;
+      updatedCount: number;
+      enabledCount?: number;
+      totalCount: number;
+    }>(
+      '/api/products/bulk-enabled',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      },
+      2
+    );
+
+    if (Array.isArray(payload.productIds) && payload.productIds.length > 0) {
+      const map = readLocalVisibilityMap();
+      for (const id of payload.productIds) {
+        if (isEnabled) map[id] = true;
+        else delete map[id];
+      }
+      writeLocalVisibilityMap(map);
+    } else if (!payload.category || payload.category === 'All') {
+      if (!isEnabled) {
+        writeLocalVisibilityMap({});
+      }
     }
-    return await res.json();
+
+    return result;
   },
 
   async updateStock(id: string, delta?: number, newStock?: number): Promise<Product> {
@@ -682,7 +752,25 @@ export const api = {
     sliderConfig: SliderConfig | null;
     riders: DeliveryRider[];
   }> {
-    return await fetchJsonWithRetry('/api/admin/bootstrap');
+    const boot = await fetchJsonWithRetry<{
+      stats: AdminStats;
+      products: Product[];
+      categories: Category[];
+      orders: Order[];
+      customers: Customer[];
+      coupons: Coupon[];
+      settings: StoreSettings;
+      securityKey: string;
+      admins: AdminUser[];
+      banners: BannerSlide[];
+      quadGroups: QuadCardGroup[];
+      sliderConfig: SliderConfig | null;
+      riders: DeliveryRider[];
+    }>(`/api/admin/bootstrap?_t=${Date.now()}`);
+    if (Array.isArray(boot?.products)) {
+      syncLocalVisibilityFromProducts(boot.products);
+    }
+    return boot;
   },
 
   // Admin Auth
