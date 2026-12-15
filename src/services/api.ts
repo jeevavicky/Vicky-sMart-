@@ -1,44 +1,41 @@
 import { Product, Category, Coupon, Order, Customer, StoreSettings, AdminStats, AdminUser, BannerSlide, QuadCardGroup, SliderConfig, DeliveryRider, CustomerSuggestion } from '../types';
+import {
+  setLocalProductVisibilityFlag,
+  syncLocalVisibilityFromProductList,
+  getLocalProducts,
+  toggleLocalProductEnabled,
+  bulkSetLocalProductsEnabled,
+  addLocalProduct,
+  updateLocalProduct,
+  deleteLocalProduct,
+  clearAllLocalProducts,
+  resetLocalProducts,
+  getLocalSettings,
+  updateLocalSettings,
+  getLocalCategories,
+  saveLocalCategories,
+  getLocalBanners,
+  saveLocalBanners,
+  getLocalQuadGroups,
+  saveLocalQuadGroups,
+  getLocalSliderConfig,
+  saveLocalSliderConfig,
+  getLocalCoupons,
+  saveLocalCoupons,
+  getLocalOrders,
+  saveLocalOrders,
+  getLocalCustomers,
+  getLocalRiders,
+  getLocalAdminStats
+} from './localStoreFallback';
 
-const LOCAL_VISIBILITY_KEY = 'vickys_mart_product_visibility_v1';
-
-function readLocalVisibilityMap(): Record<string, boolean> {
-  try {
-    const raw = localStorage.getItem(LOCAL_VISIBILITY_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
-  } catch {
-    return {};
+class ApiUnavailableError extends Error {
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = 'ApiUnavailableError';
+    this.status = status;
   }
-}
-
-function writeLocalVisibilityMap(map: Record<string, boolean>) {
-  try {
-    localStorage.setItem(LOCAL_VISIBILITY_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function setLocalProductVisibility(id: string, isEnabled: boolean) {
-  const map = readLocalVisibilityMap();
-  if (isEnabled) {
-    map[id] = true;
-  } else {
-    delete map[id];
-  }
-  writeLocalVisibilityMap(map);
-}
-
-function syncLocalVisibilityFromProducts(list: Product[]) {
-  const map: Record<string, boolean> = {};
-  for (const p of list) {
-    if (p.isEnabled === true) {
-      map[p.id] = true;
-    }
-  }
-  writeLocalVisibilityMap(map);
 }
 
 async function fetchJsonWithRetry<T>(url: string, init?: RequestInit, retries = 2): Promise<T> {
@@ -55,17 +52,22 @@ async function fetchJsonWithRetry<T>(url: string, init?: RequestInit, retries = 
         const errBody = contentType.includes('application/json')
           ? await res.json().catch(() => null)
           : null;
+        if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
+          throw new ApiUnavailableError(errBody?.error || `HTTP ${res.status} fetching ${url}`, res.status);
+        }
         throw new Error(errBody?.error || `HTTP ${res.status} fetching ${url}`);
       }
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
-        throw new Error(`Unexpected content-type for ${url}`);
+        throw new ApiUnavailableError(`Unexpected content-type for ${url}`, res.status);
       }
       return (await res.json()) as T;
     } catch (err) {
       lastError = err;
-      const isNonJson = err instanceof Error && err.message.startsWith('Unexpected content-type');
-      if (!isNonJson && attempt < retries) {
+      if (err instanceof ApiUnavailableError) {
+        break;
+      }
+      if (attempt < retries) {
         await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
         continue;
       }
@@ -81,42 +83,83 @@ export const api = {
     try {
       return await fetchJsonWithRetry<BannerSlide[]>('/api/banners');
     } catch (e) {
-      console.warn('API fetch banners failed, using fallback', e);
-      const { INITIAL_BANNERS } = await import('../data/initialData');
-      return INITIAL_BANNERS;
+      console.warn('API fetch banners failed, using local fallback', e);
+      return await getLocalBanners();
     }
   },
 
   async updateBanners(banners: BannerSlide[]): Promise<BannerSlide[]> {
-    const res = await fetch('/api/banners', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(banners)
-    });
-    return await res.json();
+    try {
+      const updated = await fetchJsonWithRetry<BannerSlide[]>('/api/banners', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(banners)
+      }, 1);
+      await saveLocalBanners(updated);
+      return updated;
+    } catch {
+      return await saveLocalBanners(banners);
+    }
   },
 
   async addBanner(banner: Partial<BannerSlide>): Promise<BannerSlide> {
-    const res = await fetch('/api/banners', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(banner)
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<BannerSlide>('/api/banners', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(banner)
+      }, 1);
+    } catch {
+      const existing = await getLocalBanners();
+      const created: BannerSlide = {
+        id: `banner-${Date.now()}`,
+        title: banner.title || 'New Super Offer Banner',
+        subtitle: banner.subtitle || "Fresh deals available at Vicky's Mart",
+        badge: banner.badge || 'SPECIAL OFFER',
+        cta: banner.cta || 'Shop Now',
+        bgGradient: banner.bgGradient || 'from-emerald-900 via-emerald-800 to-teal-950',
+        accentColor: banner.accentColor || 'text-amber-400',
+        image: banner.image || 'https://images.unsplash.com/photo-1540420773420-3366772f4999?w=800&auto=format&fit=crop&q=80',
+        isActive: banner.isActive !== undefined ? banner.isActive : true,
+        ...banner
+      };
+      await saveLocalBanners([...existing, created]);
+      return created;
+    }
   },
 
   async updateBanner(id: string, banner: Partial<BannerSlide>): Promise<BannerSlide> {
-    const res = await fetch(`/api/banners/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(banner)
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<BannerSlide>(`/api/banners/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(banner)
+      }, 1);
+    } catch {
+      const existing = await getLocalBanners();
+      let updatedItem: BannerSlide | null = null;
+      const next = existing.map(b => {
+        if (b.id === id) {
+          updatedItem = { ...b, ...banner };
+          return updatedItem;
+        }
+        return b;
+      });
+      await saveLocalBanners(next);
+      return updatedItem || ({ id, ...banner } as BannerSlide);
+    }
   },
 
   async deleteBanner(id: string): Promise<{ success: boolean }> {
-    const res = await fetch(`/api/banners/${id}`, { method: 'DELETE' });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<{ success: boolean }>(`/api/banners/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      }, 1);
+    } catch {
+      const existing = await getLocalBanners();
+      await saveLocalBanners(existing.filter(b => b.id !== id));
+      return { success: true };
+    }
   },
 
   // Quad Showcase Columns
@@ -124,42 +167,79 @@ export const api = {
     try {
       return await fetchJsonWithRetry<QuadCardGroup[]>('/api/quad-groups');
     } catch (e) {
-      console.warn('API fetch quad groups failed, using fallback', e);
-      const { INITIAL_QUAD_GROUPS } = await import('../data/initialData');
-      return INITIAL_QUAD_GROUPS;
+      console.warn('API fetch quad groups failed, using local fallback', e);
+      return await getLocalQuadGroups();
     }
   },
 
   async updateQuadGroups(groups: QuadCardGroup[]): Promise<QuadCardGroup[]> {
-    const res = await fetch('/api/quad-groups', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(groups)
-    });
-    return await res.json();
+    try {
+      const updated = await fetchJsonWithRetry<QuadCardGroup[]>('/api/quad-groups', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(groups)
+      }, 1);
+      await saveLocalQuadGroups(updated);
+      return updated;
+    } catch {
+      return await saveLocalQuadGroups(groups);
+    }
   },
 
   async addQuadGroup(group: Partial<QuadCardGroup>): Promise<QuadCardGroup> {
-    const res = await fetch('/api/quad-groups', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(group)
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<QuadCardGroup>('/api/quad-groups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(group)
+      }, 1);
+    } catch {
+      const existing = await getLocalQuadGroups();
+      const created: QuadCardGroup = {
+        id: `quad-${Date.now()}`,
+        heading: group.heading || 'New Category Quad Collection',
+        subheading: group.subheading || 'Curated local essentials',
+        categoryFilter: group.categoryFilter || 'All',
+        seeMoreText: group.seeMoreText || 'See more',
+        tiles: group.tiles || []
+      };
+      await saveLocalQuadGroups([...existing, created]);
+      return created;
+    }
   },
 
   async updateQuadGroup(id: string, group: Partial<QuadCardGroup>): Promise<QuadCardGroup> {
-    const res = await fetch(`/api/quad-groups/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(group)
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<QuadCardGroup>(`/api/quad-groups/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(group)
+      }, 1);
+    } catch {
+      const existing = await getLocalQuadGroups();
+      let updatedItem: QuadCardGroup | null = null;
+      const next = existing.map(g => {
+        if (g.id === id) {
+          updatedItem = { ...g, ...group };
+          return updatedItem;
+        }
+        return g;
+      });
+      await saveLocalQuadGroups(next);
+      return updatedItem || ({ id, ...group } as QuadCardGroup);
+    }
   },
 
   async deleteQuadGroup(id: string): Promise<{ success: boolean }> {
-    const res = await fetch(`/api/quad-groups/${id}`, { method: 'DELETE' });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<{ success: boolean }>(`/api/quad-groups/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      }, 1);
+    } catch {
+      const existing = await getLocalQuadGroups();
+      await saveLocalQuadGroups(existing.filter(g => g.id !== id));
+      return { success: true };
+    }
   },
 
   // Right-to-Left Slider Column Config
@@ -167,79 +247,114 @@ export const api = {
     try {
       return await fetchJsonWithRetry<SliderConfig>('/api/slider-config');
     } catch (e) {
-      console.warn('API fetch slider config failed, using fallback', e);
-      const { INITIAL_SLIDER_CONFIG } = await import('../data/initialData');
-      return INITIAL_SLIDER_CONFIG;
+      console.warn('API fetch slider config failed, using local fallback', e);
+      return await getLocalSliderConfig();
     }
   },
 
   async updateSliderConfig(config: SliderConfig): Promise<SliderConfig> {
-    const res = await fetch('/api/slider-config', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(config)
-    });
-    return await res.json();
+    try {
+      const updated = await fetchJsonWithRetry<SliderConfig>('/api/slider-config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(config)
+      }, 1);
+      await saveLocalSliderConfig(updated);
+      return updated;
+    } catch {
+      return await saveLocalSliderConfig(config);
+    }
   },
 
 
   // Store Settings
   async getSettings(): Promise<StoreSettings> {
     try {
-      return await fetchJsonWithRetry<StoreSettings>('/api/settings');
+      return await fetchJsonWithRetry<StoreSettings>(`/api/settings?_t=${Date.now()}`);
     } catch (e) {
       console.warn('API fetch settings failed, using local fallback', e);
-      const { INITIAL_STORE_SETTINGS } = await import('../data/initialData');
-      return INITIAL_STORE_SETTINGS;
+      return await getLocalSettings();
     }
   },
 
   async updateSettings(settings: Partial<StoreSettings>): Promise<StoreSettings> {
-    const res = await fetch('/api/settings', {
-      method: 'PUT',
-      cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(settings)
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Failed to update store settings' }));
-      throw new Error(err.error || 'Failed to update store settings');
+    try {
+      const updated = await fetchJsonWithRetry<StoreSettings>('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settings)
+      }, 1);
+      await updateLocalSettings(updated);
+      return updated;
+    } catch {
+      return await updateLocalSettings(settings);
     }
-    return await res.json();
   },
 
   // Categories
   async getCategories(): Promise<Category[]> {
     try {
-      return await fetchJsonWithRetry<Category[]>('/api/categories');
+      return await fetchJsonWithRetry<Category[]>(`/api/categories?_t=${Date.now()}`);
     } catch (e) {
-      console.warn('API fetch categories failed', e);
-      const { INITIAL_CATEGORIES } = await import('../data/initialData');
-      return INITIAL_CATEGORIES;
+      console.warn('API fetch categories failed, using local fallback', e);
+      return await getLocalCategories();
     }
   },
 
   async addCategory(catData: Partial<Category>): Promise<Category> {
-    const res = await fetch('/api/categories', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(catData)
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<Category>('/api/categories', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(catData)
+      }, 1);
+    } catch {
+      const existing = await getLocalCategories();
+      const created: Category = {
+        id: `cat-${Date.now()}`,
+        name: catData.name || 'New Category',
+        iconName: catData.iconName || 'ShoppingBag',
+        itemCount: 0,
+        image: catData.image || 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=500&auto=format&fit=crop&q=80',
+        description: catData.description || ''
+      };
+      await saveLocalCategories([...existing, created]);
+      return created;
+    }
   },
 
   async updateCategory(id: string, catData: Partial<Category>): Promise<Category> {
-    const res = await fetch(`/api/categories/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(catData)
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<Category>(`/api/categories/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(catData)
+      }, 1);
+    } catch {
+      const existing = await getLocalCategories();
+      let updatedItem: Category | null = null;
+      const next = existing.map(c => {
+        if (c.id === id) {
+          updatedItem = { ...c, ...catData };
+          return updatedItem;
+        }
+        return c;
+      });
+      await saveLocalCategories(next);
+      return updatedItem || ({ id, ...catData } as Category);
+    }
   },
 
   async deleteCategory(id: string): Promise<{ success: boolean }> {
-    const res = await fetch(`/api/categories/${id}`, { method: 'DELETE' });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<{ success: boolean }>(`/api/categories/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      }, 1);
+    } catch {
+      const existing = await getLocalCategories();
+      await saveLocalCategories(existing.filter(c => c.id !== id));
+      return { success: true };
+    }
   },
 
   // Products
@@ -262,46 +377,46 @@ export const api = {
       query.append('_t', String(Date.now()));
 
       const result = await fetchJsonWithRetry<Product[]>(`/api/products?${query.toString()}`);
-      if (!params?.category && !params?.search && !params?.featured && !params?.offer) {
-        syncLocalVisibilityFromProducts(result);
+      if (!params?.category && !params?.search && !params?.featured && !params?.offer && params?.includeDisabled) {
+        syncLocalVisibilityFromProductList(result);
       }
       return result;
     } catch (e) {
-      console.warn('API fetch products failed, applying local visibility cache', e);
-      const { INITIAL_PRODUCTS } = await import('../data/initialData');
-      const localMap = readLocalVisibilityMap();
-      const hydrated = INITIAL_PRODUCTS.map(p => ({
-        ...p,
-        isEnabled: localMap[p.id] === true ? true : p.isEnabled === true
-      }));
-      return params?.includeDisabled
-        ? hydrated
-        : hydrated.filter(p => p.isEnabled === true);
+      console.warn('API fetch products failed, using local catalog store', e);
+      return await getLocalProducts(params);
     }
   },
 
   async addProduct(product: Partial<Product>): Promise<Product> {
-    const created = await fetchJsonWithRetry<Product>('/api/products', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(product)
-    }, 1);
-    if (created?.id) {
-      setLocalProductVisibility(created.id, created.isEnabled === true);
+    try {
+      const created = await fetchJsonWithRetry<Product>('/api/products', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(product)
+      }, 1);
+      if (created?.id) {
+        setLocalProductVisibilityFlag(created.id, created.isEnabled === true);
+      }
+      return created;
+    } catch {
+      return await addLocalProduct(product);
     }
-    return created;
   },
 
   async updateProduct(id: string, product: Partial<Product>): Promise<Product> {
-    const updated = await fetchJsonWithRetry<Product>(`/api/products/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(product)
-    }, 1);
-    if (updated?.id && updated.isEnabled !== undefined) {
-      setLocalProductVisibility(updated.id, updated.isEnabled === true);
+    try {
+      const updated = await fetchJsonWithRetry<Product>(`/api/products/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(product)
+      }, 1);
+      if (updated?.id && updated.isEnabled !== undefined) {
+        setLocalProductVisibilityFlag(updated.id, updated.isEnabled === true);
+      }
+      return updated;
+    } catch {
+      return await updateLocalProduct(id, product);
     }
-    return updated;
   },
 
   async toggleProductEnabled(id: string, isEnabled: boolean): Promise<Product> {
@@ -315,23 +430,25 @@ export const api = {
       { url: `/api/products/${encodedId}`, method: 'PUT' }
     ];
 
-    let lastError: unknown;
     for (const attempt of attempts) {
       try {
         const updated = await fetchJsonWithRetry<Product>(
           attempt.url,
           { method: attempt.method, headers, body },
-          2
+          1
         );
         const finalEnabled = updated?.isEnabled !== undefined ? Boolean(updated.isEnabled) : Boolean(isEnabled);
-        setLocalProductVisibility(id, finalEnabled);
+        setLocalProductVisibilityFlag(id, finalEnabled);
         return { ...updated, isEnabled: finalEnabled };
       } catch (err) {
-        lastError = err;
+        if (err instanceof ApiUnavailableError) {
+          break;
+        }
       }
     }
 
-    throw lastError instanceof Error ? lastError : new Error('Failed to update product visibility');
+    // Seamless static-hosting fallback (e.g. Netlify static deploy with no /api server)
+    return await toggleLocalProductEnabled(id, Boolean(isEnabled));
   },
 
   async bulkSetProductsEnabled(
@@ -344,59 +461,72 @@ export const api = {
     enabledCount?: number;
     totalCount: number;
   }> {
-    const payload = typeof categoryOrOptions === 'string'
-      ? { isEnabled: Boolean(isEnabled), category: categoryOrOptions }
-      : { isEnabled: Boolean(isEnabled), ...(categoryOrOptions || {}) };
+    const options = typeof categoryOrOptions === 'string'
+      ? { category: categoryOrOptions }
+      : (categoryOrOptions || {});
+    const payload = { isEnabled: Boolean(isEnabled), ...options };
 
-    const result = await fetchJsonWithRetry<{
-      success: boolean;
-      isEnabled: boolean;
-      updatedCount: number;
-      enabledCount?: number;
-      totalCount: number;
-    }>(
-      '/api/products/bulk-enabled',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      },
-      2
-    );
-
-    if (Array.isArray(payload.productIds) && payload.productIds.length > 0) {
-      const map = readLocalVisibilityMap();
-      for (const id of payload.productIds) {
-        if (isEnabled) map[id] = true;
-        else delete map[id];
-      }
-      writeLocalVisibilityMap(map);
-    } else if (!payload.category || payload.category === 'All') {
-      if (!isEnabled) {
-        writeLocalVisibilityMap({});
-      }
+    try {
+      const result = await fetchJsonWithRetry<{
+        success: boolean;
+        isEnabled: boolean;
+        updatedCount: number;
+        enabledCount?: number;
+        totalCount: number;
+      }>(
+        '/api/products/bulk-enabled',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        },
+        1
+      );
+      await bulkSetLocalProductsEnabled(Boolean(isEnabled), options);
+      return result;
+    } catch {
+      // Seamless static-hosting fallback (e.g. Netlify static deploy with no /api server)
+      return await bulkSetLocalProductsEnabled(Boolean(isEnabled), options);
     }
-
-    return result;
   },
 
   async updateStock(id: string, delta?: number, newStock?: number): Promise<Product> {
-    const res = await fetch(`/api/products/${id}/stock`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ delta, newStock })
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<Product>(`/api/products/${encodeURIComponent(id)}/stock`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ delta, newStock })
+      }, 1);
+    } catch {
+      const all = await getLocalProducts({ includeDisabled: true });
+      const target = all.find(p => p.id === id);
+      const nextStock = typeof newStock === 'number'
+        ? Math.max(0, newStock)
+        : Math.max(0, (target?.stock ?? 0) + (delta ?? 0));
+      return await updateLocalProduct(id, { stock: nextStock });
+    }
   },
 
   async deleteProduct(id: string): Promise<{ success: boolean }> {
-    const res = await fetch(`/api/products/${id}`, { method: 'DELETE' });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<{ success: boolean }>(`/api/products/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      }, 1);
+    } catch {
+      return await deleteLocalProduct(id);
+    }
   },
 
   async clearAllProducts(): Promise<{ success: boolean; message: string; count: number }> {
-    const res = await fetch('/api/products/all', { method: 'DELETE' });
-    return await res.json();
+    try {
+      const res = await fetchJsonWithRetry<{ success: boolean; message: string; count: number }>('/api/products/all', {
+        method: 'DELETE'
+      }, 1);
+      await clearAllLocalProducts();
+      return res;
+    } catch {
+      return await clearAllLocalProducts();
+    }
   },
 
   async bulkImportProducts(products: Product[], mode: 'merge' | 'replace' = 'merge'): Promise<{
@@ -407,21 +537,43 @@ export const api = {
     updated: number;
     products: Product[];
   }> {
-    const res = await fetch('/api/products/bulk-import', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ products, mode })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Bulk import failed' }));
-      throw new Error(err.error || 'Failed to import products');
+    try {
+      return await fetchJsonWithRetry('/api/products/bulk-import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ products, mode })
+      }, 1);
+    } catch {
+      if (mode === 'replace') {
+        await clearAllLocalProducts();
+      }
+      let added = 0;
+      for (const item of products) {
+        await addLocalProduct(item);
+        added++;
+      }
+      const nextList = await getLocalProducts({ includeDisabled: true });
+      return {
+        success: true,
+        message: `Imported ${added} products locally.`,
+        count: nextList.length,
+        added,
+        updated: 0,
+        products: nextList
+      };
     }
-    return await res.json();
   },
 
   async resetProducts(): Promise<{ success: boolean; message: string; count: number }> {
-    const res = await fetch('/api/products/reset-initial', { method: 'POST' });
-    return await res.json();
+    try {
+      const res = await fetchJsonWithRetry<{ success: boolean; message: string; count: number }>('/api/products/reset-initial', {
+        method: 'POST'
+      }, 1);
+      await resetLocalProducts();
+      return res;
+    } catch {
+      return await resetLocalProducts();
+    }
   },
 
   async trackProductShare(id: string): Promise<Product> {
@@ -442,28 +594,53 @@ export const api = {
   async getCoupons(): Promise<Coupon[]> {
     try {
       return await fetchJsonWithRetry<Coupon[]>('/api/coupons');
-    } catch (e) {
-      const { INITIAL_COUPONS } = await import('../data/initialData');
-      return INITIAL_COUPONS;
+    } catch {
+      return await getLocalCoupons();
     }
   },
 
   async validateCoupon(code: string, subtotal: number): Promise<{ valid: boolean; code?: string; discount?: number; description?: string; message?: string }> {
-    const res = await fetch('/api/coupons/validate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code, subtotal })
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry('/api/coupons/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, subtotal })
+      }, 1);
+    } catch {
+      const list = await getLocalCoupons();
+      const found = list.find(c => c.code.toUpperCase() === code.trim().toUpperCase() && c.isActive);
+      if (!found) return { valid: false, message: 'Invalid or expired coupon code.' };
+      if (subtotal < found.minOrderValue) {
+        return { valid: false, message: `Minimum order value of ₹${found.minOrderValue} required.` };
+      }
+      const discount = found.discountType === 'percentage'
+        ? Math.round((subtotal * found.discountValue) / 100)
+        : found.discountValue;
+      return { valid: true, code: found.code, discount, description: found.description };
+    }
   },
 
   async createCoupon(coupon: Partial<Coupon>): Promise<Coupon> {
-    const res = await fetch('/api/coupons', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(coupon)
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<Coupon>('/api/coupons', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(coupon)
+      }, 1);
+    } catch {
+      const list = await getLocalCoupons();
+      const created: Coupon = {
+        code: (coupon.code || 'SAVE50').toUpperCase(),
+        discountType: coupon.discountType || 'fixed',
+        discountValue: Number(coupon.discountValue || 50),
+        minOrderValue: Number(coupon.minOrderValue || 299),
+        description: coupon.description || 'Store Promotional Coupon',
+        expiryDate: coupon.expiryDate || '2026-12-31',
+        isActive: coupon.isActive !== false
+      };
+      await saveLocalCoupons([created, ...list]);
+      return created;
+    }
   },
 
   // 1 Rs Offer Eligibility Check (1st time order only, 1 per mobile number)
@@ -477,11 +654,8 @@ export const api = {
       if (!phone || !phone.trim()) {
         return { eligible: true, reason: 'Eligible for 1st order', pastOrdersCount: 0, alreadyClaimed: false };
       }
-      const res = await fetch(`/api/offers/check-one-rupee-eligibility?phone=${encodeURIComponent(phone.trim())}`);
-      if (!res.ok) throw new Error('Failed to check eligibility');
-      return await res.json();
-    } catch (e) {
-      console.warn('Failed to check ₹1 eligibility online, defaulting to true', e);
+      return await fetchJsonWithRetry(`/api/offers/check-one-rupee-eligibility?phone=${encodeURIComponent(phone.trim())}`, undefined, 0);
+    } catch {
       return { eligible: true, pastOrdersCount: 0, alreadyClaimed: false };
     }
   },
@@ -494,28 +668,92 @@ export const api = {
       if (params?.status) query.append('status', params.status);
 
       return await fetchJsonWithRetry<Order[]>(`/api/orders?${query.toString()}`);
-    } catch (e) {
-      const { INITIAL_ORDERS } = await import('../data/initialData');
-      return INITIAL_ORDERS;
+    } catch {
+      return await getLocalOrders(params);
     }
   },
 
   async placeOrder(orderData: any): Promise<Order> {
-    const res = await fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(orderData)
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<Order>('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(orderData)
+      }, 1);
+    } catch {
+      const settings = await getLocalSettings();
+      const items = Array.isArray(orderData.items) ? orderData.items : [];
+      const subtotal = items.reduce((sum: number, i: any) => sum + Number(i.price || 0) * Number(i.quantity || 1), 0);
+      const deliveryFee = subtotal >= (settings.freeDeliveryThreshold || 299) ? 0 : (settings.defaultDeliveryFee || 29);
+      const discountAmount = Number(orderData.discountAmount || 0);
+      const totalAmount = Math.max(0, subtotal + deliveryFee - discountAmount);
+      const addressObj = orderData.address && typeof orderData.address === 'object'
+        ? {
+            street: orderData.address.street || '',
+            area: orderData.address.area || '',
+            city: orderData.address.city || settings.city || 'Erode',
+            pincode: orderData.address.pincode || settings.pincode || '',
+            landmark: orderData.address.landmark || ''
+          }
+        : {
+            street: String(orderData.deliveryAddress || ''),
+            area: '',
+            city: settings.city || 'Erode',
+            pincode: String(orderData.pincode || settings.pincode || ''),
+            landmark: String(orderData.landmark || '')
+          };
+      const created: Order = {
+        id: `ord-${Date.now()}`,
+        orderNumber: `VM-${Math.floor(100000 + Math.random() * 900000)}`,
+        customerName: orderData.customerName || 'Customer',
+        customerPhone: orderData.customerPhone || '',
+        customerEmail: orderData.customerEmail || '',
+        address: addressObj,
+        items,
+        subtotal,
+        deliveryFee,
+        discountAmount,
+        gstAmount: 0,
+        totalAmount,
+        couponCode: orderData.couponCode,
+        paymentMethod: orderData.paymentMethod || 'COD',
+        paymentStatus: orderData.paymentMethod === 'COD' ? 'Pending' : 'Paid',
+        orderStatus: 'Placed',
+        deliverySlot: orderData.deliverySlot || 'Express 30 Mins',
+        createdAt: new Date().toISOString(),
+        estimatedDelivery: '30 Mins',
+        timeline: [{ status: 'Placed', timestamp: new Date().toISOString(), note: 'Order placed successfully' }]
+      };
+      const existing = await getLocalOrders();
+      await saveLocalOrders([created, ...existing]);
+      return created;
+    }
   },
 
   async updateOrderStatus(id: string, status: string, note?: string): Promise<Order> {
-    const res = await fetch(`/api/orders/${id}/status`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, note })
-    });
-    return await res.json();
+    try {
+      return await fetchJsonWithRetry<Order>(`/api/orders/${encodeURIComponent(id)}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, note })
+      }, 1);
+    } catch {
+      const existing = await getLocalOrders();
+      let updatedOrder: Order | null = null;
+      const next = existing.map(o => {
+        if (o.id === id) {
+          updatedOrder = {
+            ...o,
+            orderStatus: status as any,
+            timeline: [...(o.timeline || []), { status: status as any, timestamp: new Date().toISOString(), note: note || `Updated to ${status}` }]
+          };
+          return updatedOrder;
+        }
+        return o;
+      });
+      await saveLocalOrders(next);
+      return updatedOrder || ({ id, orderStatus: status } as Order);
+    }
   },
 
   async cancelOrder(id: string, payload: { reason: string; comments?: string; cancelUpiId?: string }): Promise<Order> {
@@ -719,21 +957,8 @@ export const api = {
   async getAdminStats(): Promise<AdminStats> {
     try {
       return await fetchJsonWithRetry<AdminStats>('/api/admin/stats');
-    } catch (e) {
-      console.warn('API fetch admin stats failed, using fallback', e);
-      const { INITIAL_ORDERS, INITIAL_CUSTOMERS, INITIAL_PRODUCTS } = await import('../data/initialData');
-      const lowStockProducts = INITIAL_PRODUCTS.filter(p => p.stock <= 10);
-      const monthlyRevenue = INITIAL_ORDERS.reduce((sum, o) => sum + o.totalAmount, 0);
-      return {
-        todaySales: 0,
-        monthlyRevenue,
-        totalOrdersCount: INITIAL_ORDERS.length,
-        pendingOrdersCount: INITIAL_ORDERS.filter(o => o.orderStatus === 'Placed' || o.orderStatus === 'Approved').length,
-        activeCustomersCount: INITIAL_CUSTOMERS.filter(c => c.status === 'Active').length,
-        lowStockCount: lowStockProducts.length,
-        salesGraph: [],
-        topSellingProducts: INITIAL_PRODUCTS.slice(0, 5).map(p => ({ name: p.name, quantity: 0, revenue: 0 }))
-      };
+    } catch {
+      return await getLocalAdminStats();
     }
   },
 
@@ -752,25 +977,77 @@ export const api = {
     sliderConfig: SliderConfig | null;
     riders: DeliveryRider[];
   }> {
-    const boot = await fetchJsonWithRetry<{
-      stats: AdminStats;
-      products: Product[];
-      categories: Category[];
-      orders: Order[];
-      customers: Customer[];
-      coupons: Coupon[];
-      settings: StoreSettings;
-      securityKey: string;
-      admins: AdminUser[];
-      banners: BannerSlide[];
-      quadGroups: QuadCardGroup[];
-      sliderConfig: SliderConfig | null;
-      riders: DeliveryRider[];
-    }>(`/api/admin/bootstrap?_t=${Date.now()}`);
-    if (Array.isArray(boot?.products)) {
-      syncLocalVisibilityFromProducts(boot.products);
+    try {
+      const boot = await fetchJsonWithRetry<{
+        stats: AdminStats;
+        products: Product[];
+        categories: Category[];
+        orders: Order[];
+        customers: Customer[];
+        coupons: Coupon[];
+        settings: StoreSettings;
+        securityKey: string;
+        admins: AdminUser[];
+        banners: BannerSlide[];
+        quadGroups: QuadCardGroup[];
+        sliderConfig: SliderConfig | null;
+        riders: DeliveryRider[];
+      }>(`/api/admin/bootstrap?_t=${Date.now()}`);
+      if (Array.isArray(boot?.products)) {
+        syncLocalVisibilityFromProductList(boot.products);
+      }
+      return boot;
+    } catch {
+      const [
+        stats,
+        products,
+        categories,
+        orders,
+        customers,
+        coupons,
+        settings,
+        banners,
+        quadGroups,
+        sliderConfig,
+        riders
+      ] = await Promise.all([
+        getLocalAdminStats(),
+        getLocalProducts({ includeDisabled: true }),
+        getLocalCategories(),
+        getLocalOrders(),
+        getLocalCustomers(),
+        getLocalCoupons(),
+        getLocalSettings(),
+        getLocalBanners(),
+        getLocalQuadGroups(),
+        getLocalSliderConfig(),
+        getLocalRiders()
+      ]);
+      return {
+        stats,
+        products,
+        categories,
+        orders,
+        customers,
+        coupons,
+        settings,
+        securityKey: 'nethajiminimart',
+        admins: [
+          {
+            id: 'admin-1',
+            name: 'Super Admin',
+            email: 'keerthivicky440@gmail.com',
+            role: 'Super Admin',
+            phone: '+91 94433 12345',
+            createdAt: new Date().toISOString()
+          }
+        ],
+        banners,
+        quadGroups,
+        sliderConfig,
+        riders
+      };
     }
-    return boot;
   },
 
   // Admin Auth

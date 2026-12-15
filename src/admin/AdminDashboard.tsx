@@ -1742,27 +1742,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       
       {/* Top Admin Navigation Header */}
       <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30 shadow-md">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
           
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
             <img
               src={settings?.logoUrl || "/assets/aistudio/IMG_3128_890cd1e3.jpeg"}
               alt="Vicky's Mart Logo"
-              className="w-16 h-10 rounded-xl bg-white object-contain p-1 border border-amber-400/70 shadow-xs shrink-0"
+              className="w-11 h-9 sm:w-16 sm:h-10 rounded-xl bg-white object-contain p-1 border border-amber-400/70 shadow-xs shrink-0"
               referrerPolicy="no-referrer"
             />
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-brand-serif font-black text-lg tracking-normal text-white">Vicky&apos;s Mart</span>
-                <span className="bg-amber-500/20 text-amber-400 text-[10px] font-bold px-2 py-0.5 rounded border border-amber-500/30">
-                  ADMIN DASHBOARD
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                <span className="font-brand-serif font-black text-base sm:text-lg tracking-normal text-white truncate">Vicky&apos;s Mart</span>
+                <span className="bg-amber-500/20 text-amber-400 text-[9px] sm:text-[10px] font-bold px-1.5 sm:px-2 py-0.5 rounded border border-amber-500/30 whitespace-nowrap shrink-0">
+                  ADMIN
                 </span>
               </div>
-              <p className="text-[10px] text-slate-400 font-medium">Store Operations & Order Fulfillment</p>
+              <p className="hidden sm:block text-[10px] text-slate-400 font-medium truncate">Store Operations & Order Fulfillment</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {/* Logged in Admin Profile Badge */}
             {currentAdmin && (
               <div className="hidden md:flex items-center gap-2 bg-slate-800/90 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-200">
@@ -1775,8 +1775,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
 
             <button
+              type="button"
               onClick={loadData}
-              className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors"
+              className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
               title="Refresh Dashboard Data"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -1785,8 +1786,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             {onLogoutAdmin && (
               <button
+                type="button"
                 onClick={onLogoutAdmin}
-                className="bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 hover:text-white border border-rose-700/50 font-bold text-xs px-3 py-2 rounded-xl transition-all flex items-center gap-1.5"
+                className="bg-rose-900/40 hover:bg-rose-800/60 text-rose-200 hover:text-white border border-rose-700/50 font-bold text-xs p-2 sm:px-3 sm:py-2 rounded-xl transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
                 title="Log Out Admin Session"
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -1795,11 +1797,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
 
             <button
+              type="button"
               onClick={onExitAdmin}
-              className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs px-3.5 py-2 rounded-xl transition-all shadow-xs flex items-center gap-1.5"
+              className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs px-2.5 sm:px-3.5 py-2 rounded-xl transition-all shadow-xs flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
             >
-              <Store className="w-4 h-4 text-amber-400" />
-              <span>Back to Customer Store</span>
+              <Store className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="sm:hidden">Store</span>
+              <span className="hidden sm:inline">Back to Customer Store</span>
             </button>
           </div>
 
