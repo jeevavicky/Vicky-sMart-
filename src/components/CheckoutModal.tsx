@@ -170,13 +170,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   });
 
   const subtotal = itemCalculations.reduce((sum, c) => sum + c.total, 0);
-  const activeGstRate = settings.gstPercentage ?? 5;
-  const gstAmount = Math.round((subtotal * activeGstRate) / 100);
   const deliveryFee = matchedApprovedPin?.customDeliveryFee !== undefined
     ? matchedApprovedPin.customDeliveryFee
     : (subtotal >= settings.freeDeliveryThreshold ? 0 : settings.defaultDeliveryFee);
   const discount = appliedCoupon ? appliedCoupon.discount : 0;
-  const grandTotal = Math.max(0, subtotal + gstAmount + deliveryFee - discount);
+  const grandTotal = Math.max(0, subtotal + deliveryFee - discount);
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -523,10 +521,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               <div className="flex justify-between">
                 <span>Items Subtotal ({cart.length} items)</span>
                 <span className="font-bold text-slate-900">₹{subtotal}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>GST (5%)</span>
-                <span className="font-bold text-slate-900">₹{gstAmount}</span>
               </div>
               <div className="flex justify-between">
                 <span>Delivery Fee</span>

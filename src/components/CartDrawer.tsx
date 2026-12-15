@@ -41,11 +41,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   if (!isOpen) return null;
 
   const subtotal = cart.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
-  const gstAmount = Math.round(subtotal * 0.05); // 5% estimated GST
   const freeThreshold = settings.freeDeliveryThreshold;
   const deliveryFee = subtotal >= freeThreshold || cart.length === 0 ? 0 : settings.defaultDeliveryFee;
   const discount = appliedCoupon ? appliedCoupon.discount : 0;
-  const grandTotal = Math.max(0, subtotal + gstAmount + deliveryFee - discount);
+  const grandTotal = Math.max(0, subtotal + deliveryFee - discount);
 
   const amountNeededForFreeDelivery = Math.max(0, freeThreshold - subtotal);
   const freeDeliveryProgress = Math.min(100, Math.round((subtotal / freeThreshold) * 100));
@@ -269,10 +268,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               <div className="flex justify-between">
                 <span>Items Subtotal</span>
                 <span className="font-bold text-slate-900">₹{subtotal}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Estimated GST (5%)</span>
-                <span className="font-bold text-slate-900">₹{gstAmount}</span>
               </div>
               <div className="flex justify-between">
                 <span>Delivery Charge</span>

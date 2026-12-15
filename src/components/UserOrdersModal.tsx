@@ -727,10 +727,6 @@ export const UserOrdersModal: React.FC<UserOrdersModalProps> = ({
                 <span>₹{selectedOrderForDetails.subtotal}</span>
               </div>
               <div className="flex justify-between text-slate-500">
-                <span>GST Tax</span>
-                <span>₹{selectedOrderForDetails.gstAmount}</span>
-              </div>
-              <div className="flex justify-between text-slate-500">
                 <span>Delivery Charge</span>
                 <span>{selectedOrderForDetails.deliveryFee === 0 ? 'FREE' : `₹${selectedOrderForDetails.deliveryFee}`}</span>
               </div>

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { StoreSettings } from '../types';
-import { ShoppingBag, PhoneCall, Mail, MapPin, Clock, ShieldCheck, Heart, Bell, BellRing, Check, Sparkles, Lightbulb } from 'lucide-react';
+import { ShoppingBag, PhoneCall, Mail, MapPin, Clock, Heart, Bell, BellRing, Sparkles, Lightbulb } from 'lucide-react';
 
 interface FooterProps {
   settings: StoreSettings;
@@ -78,11 +78,6 @@ export const Footer: React.FC<FooterProps> = ({
           <p className="text-slate-600 leading-relaxed text-[11px]">
             {settings.tagline}. Sourced fresh daily with 30-minute local home delivery.
           </p>
-
-          <div className="pt-1 flex items-center gap-2 text-[#15733A] font-bold text-[11px]">
-            <ShieldCheck className="w-4 h-4 text-[#15733A]" />
-            <span>GSTIN: {settings.gstin}</span>
-          </div>
         </div>
 
         {/* Col 2: Quick Links */}

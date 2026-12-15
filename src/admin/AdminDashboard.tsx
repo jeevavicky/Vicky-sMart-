@@ -146,7 +146,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         ['Total Catalog Products', products.length].map(escapeCsv).join(','),
         ['Total Inventory Value (INR)', totalInventoryValue].map(escapeCsv).join(','),
         '',
-        ['Order Number', 'Date', 'Customer Name', 'Phone', 'Items', 'Subtotal', 'GST', 'Delivery Fee', 'Discount', 'Grand Total', 'Payment Method', 'Status'].join(','),
+        ['Order Number', 'Date', 'Customer Name', 'Phone', 'Items', 'Subtotal', 'Delivery Fee', 'Discount', 'Grand Total', 'Payment Method', 'Status'].join(','),
         ...orders.map(o => [
           o.orderNumber,
           new Date(o.createdAt).toLocaleString(),
@@ -154,7 +154,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           o.customerPhone,
           o.items.map(i => `${i.productName} x${i.quantity}`).join(' | '),
           o.subtotal,
-          o.gstAmount || 0,
           o.deliveryFee,
           o.discountAmount || 0,
           o.totalAmount,
@@ -238,6 +237,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [productVisibilityFilter, setProductVisibilityFilter] = useState<'All' | 'Enabled' | 'Disabled'>('All');
   const [productPage, setProductPage] = useState(1);
   const [productPageSize, setProductPageSize] = useState(50);
+  const [togglingProductIds, setTogglingProductIds] = useState<Record<string, boolean>>({});
+  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
+  const [bulkEnableBusy, setBulkEnableBusy] = useState(false);
   const [sliderProductSearch, setSliderProductSearch] = useState('');
   const [sliderProductPage, setSliderProductPage] = useState(1);
   const [trendingProductPage, setTrendingProductPage] = useState(1);
@@ -321,7 +323,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     isOrganic: false,
     isEnabled: true,
     sku: '',
-    gstRate: 5,
+    gstRate: 0,
     hsnCode: '0709'
   });
 
@@ -998,27 +1000,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       isOrganic: !!prod.isOrganic,
       isEnabled: prod.isEnabled === true,
       sku: prod.sku,
-      gstRate: prod.gstRate !== undefined ? prod.gstRate : 5,
+      gstRate: prod.gstRate !== undefined ? prod.gstRate : 0,
       hsnCode: prod.hsnCode || ''
     });
     setShowAddProductModal(true);
   };
 
-  const handleToggleProductEnabled = async (prod: Product) => {
-    const nextEnabled = !(prod.isEnabled === true);
+  const handleToggleProductEnabled = async (prod: Product, explicitNext?: boolean) => {
+    if (togglingProductIds[prod.id]) return;
+    const prevEnabled = prod.isEnabled === true;
+    const nextEnabled = explicitNext !== undefined ? explicitNext : !prevEnabled;
+
+    // Optimistic UI update so the switch/button responds instantly
+    setTogglingProductIds(prev => ({ ...prev, [prod.id]: true }));
+    setProducts(prev => prev.map(p => (p.id === prod.id ? { ...p, isEnabled: nextEnabled } : p)));
+
     try {
       const updated = await api.toggleProductEnabled(prod.id, nextEnabled);
-      setProducts(prev => prev.map(p => (p.id === prod.id ? { ...p, isEnabled: updated?.isEnabled ?? nextEnabled } : p)));
+      const finalEnabled = updated?.isEnabled !== undefined ? Boolean(updated.isEnabled) : nextEnabled;
+      setProducts(prev => prev.map(p => (p.id === prod.id ? { ...p, ...updated, isEnabled: finalEnabled } : p)));
       api.getCategories().then(setCategories).catch(() => {});
       onRefreshCustomerStore();
       showAdminToast(
-        nextEnabled
-          ? `"${prod.name}" enabled — now visible on customer store!`
+        finalEnabled
+          ? `"${prod.name}" enabled — now live on customer store!`
           : `"${prod.name}" disabled — hidden from customer store.`,
-        nextEnabled ? 'success' : 'info'
+        finalEnabled ? 'success' : 'info'
       );
     } catch (err: any) {
-      showAdminToast(err?.message || 'Failed to update product visibility.', 'error');
+      // Revert optimistic state on failure
+      setProducts(prev => prev.map(p => (p.id === prod.id ? { ...p, isEnabled: prevEnabled } : p)));
+      showAdminToast(err?.message || 'Failed to update product visibility. Please retry.', 'error');
+    } finally {
+      setTogglingProductIds(prev => {
+        const next = { ...prev };
+        delete next[prod.id];
+        return next;
+      });
+    }
+  };
+
+  const handleToggleSelectProduct = (productId: string) => {
+    setSelectedProductIds(prev =>
+      prev.includes(productId) ? prev.filter(id => id !== productId) : [...prev, productId]
+    );
+  };
+
+  const handleSetSpecificProductsEnabled = async (ids: string[], targetEnabled: boolean, label?: string) => {
+    if (!ids.length || bulkEnableBusy) return;
+    setBulkEnableBusy(true);
+    const idSet = new Set(ids);
+    const previousSnapshot = products.map(p => (idSet.has(p.id) ? { id: p.id, isEnabled: p.isEnabled === true } : null)).filter(Boolean) as { id: string; isEnabled: boolean }[];
+
+    // Optimistic update
+    setProducts(prev => prev.map(p => (idSet.has(p.id) ? { ...p, isEnabled: targetEnabled } : p)));
+    try {
+      const res = await api.bulkSetProductsEnabled(targetEnabled, { productIds: ids });
+      setSelectedProductIds(prev => prev.filter(id => !idSet.has(id)));
+      api.getCategories().then(setCategories).catch(() => {});
+      onRefreshCustomerStore();
+      showAdminToast(
+        targetEnabled
+          ? `Enabled ${res.updatedCount.toLocaleString()} ${label || 'products'} — now visible on customer store!`
+          : `Disabled ${res.updatedCount.toLocaleString()} ${label || 'products'} — hidden from customer store.`,
+        targetEnabled ? 'success' : 'info'
+      );
+    } catch (err: any) {
+      const revertMap = new Map(previousSnapshot.map(item => [item.id, item.isEnabled]));
+      setProducts(prev => prev.map(p => (revertMap.has(p.id) ? { ...p, isEnabled: revertMap.get(p.id) } : p)));
+      showAdminToast(err?.message || 'Failed to update selected products.', 'error');
+    } finally {
+      setBulkEnableBusy(false);
     }
   };
 
@@ -1042,6 +1094,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             return { ...p, isEnabled: targetEnabled };
           })
         );
+        setSelectedProductIds([]);
         api.getCategories().then(setCategories).catch(() => {});
         onRefreshCustomerStore();
         showAdminToast(
@@ -2016,6 +2069,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {selectedProductIds.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={bulkEnableBusy}
+                      onClick={() => handleSetSpecificProductsEnabled(selectedProductIds, true, 'selected products')}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-700 font-extrabold text-xs px-3.5 py-2.5 rounded-xl transition-all shadow-sm flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Enable Selected ({selectedProductIds.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkEnableBusy}
+                      onClick={() => handleSetSpecificProductsEnabled(selectedProductIds, false, 'selected products')}
+                      className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-extrabold text-xs px-3 py-2.5 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <EyeOff className="w-3.5 h-3.5" />
+                      <span>Disable Selected ({selectedProductIds.length})</span>
+                    </button>
+                  </>
+                )}
+
+                {paginatedProducts.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={bulkEnableBusy}
+                    onClick={() => handleSetSpecificProductsEnabled(paginatedProducts.map(p => p.id), true, 'products on this page')}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-700 font-extrabold text-xs px-3 py-2.5 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                    title="Enable all products shown on this page immediately"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Enable Page ({paginatedProducts.length})</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => handleBulkSetProductsEnabled(true)}
@@ -2096,7 +2185,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       isOrganic: false,
                       isEnabled: true,
                       sku: `NMM-${Math.floor(1000 + Math.random() * 9000)}`,
-                      gstRate: 5,
+                      gstRate: 0,
                       hsnCode: '0709'
                     });
                     setShowAddProductModal(true);
@@ -2169,11 +2258,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <table className="w-full text-left text-xs text-slate-700">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[10px] font-bold">
                     <tr>
-                      <th className="p-3">Customer Store</th>
+                      <th className="p-3 w-9">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all products on this page"
+                          checked={
+                            paginatedProducts.length > 0 &&
+                            paginatedProducts.every(p => selectedProductIds.includes(p.id))
+                          }
+                          onChange={(e) => {
+                            const pageIds = paginatedProducts.map(p => p.id);
+                            if (e.target.checked) {
+                              setSelectedProductIds(prev => Array.from(new Set([...prev, ...pageIds])));
+                            } else {
+                              const pageSet = new Set(pageIds);
+                              setSelectedProductIds(prev => prev.filter(id => !pageSet.has(id)));
+                            }
+                          }}
+                          className="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                        />
+                      </th>
+                      <th className="p-3">Enable / Status</th>
                       <th className="p-3">Product Item</th>
                       <th className="p-3">Category</th>
                       <th className="p-3">Price / MRP</th>
-                      <th className="p-3">GST Tax</th>
                       <th className="p-3">Stock Quantity</th>
                       <th className="p-3">SKU</th>
                       <th className="p-3">Shares</th>
@@ -2205,22 +2313,67 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     ) : (
                       paginatedProducts.map((p) => {
                         const isLive = p.isEnabled === true;
+                        const isToggling = !!togglingProductIds[p.id];
+                        const isSelected = selectedProductIds.includes(p.id);
                         return (
-                        <tr key={p.id} className={`transition-colors ${isLive ? 'hover:bg-emerald-50/30 bg-white' : 'bg-slate-50/70 hover:bg-slate-100/70'}`}>
+                        <tr key={p.id} className={`transition-colors ${isSelected ? 'bg-emerald-50/60' : isLive ? 'hover:bg-emerald-50/30 bg-white' : 'bg-slate-50/70 hover:bg-slate-100/70'}`}>
                           <td className="p-3">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleProductEnabled(p)}
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer shrink-0 ${
-                                isLive
-                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700 shadow-2xs'
-                                  : 'bg-slate-200 hover:bg-slate-300 text-slate-700 border-slate-300'
-                              }`}
-                              title={isLive ? 'Click to disable (hide from customer page)' : 'Click to enable (show on customer page)'}
-                            >
-                              {isLive ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                              <span>{isLive ? 'Enabled' : 'Disabled'}</span>
-                            </button>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${p.name}`}
+                              checked={isSelected}
+                              onChange={() => handleToggleSelectProduct(p.id)}
+                              className="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                            />
+                          </td>
+                          <td className="p-3">
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isLive}
+                                aria-label={isLive ? `Disable ${p.name}` : `Enable ${p.name}`}
+                                disabled={isToggling}
+                                onClick={() => handleToggleProductEnabled(p)}
+                                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-60 ${
+                                  isLive
+                                    ? 'bg-emerald-600 border-emerald-700'
+                                    : 'bg-slate-300 border-slate-400/70'
+                                }`}
+                                title={isLive ? 'Live on customer store — click to disable' : 'Hidden from customer store — click to enable'}
+                              >
+                                <span
+                                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                                    isLive ? 'translate-x-5' : 'translate-x-1'
+                                  }`}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isToggling}
+                                onClick={() => handleToggleProductEnabled(p, !isLive)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition-all cursor-pointer shrink-0 disabled:opacity-60 ${
+                                  isLive
+                                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                                }`}
+                                title={isLive ? 'Click to disable and hide from customer page' : 'Click to enable and show on customer page'}
+                              >
+                                {isToggling ? (
+                                  <span>...</span>
+                                ) : isLive ? (
+                                  <>
+                                    <EyeOff className="w-3 h-3" />
+                                    <span>Disable</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>Enable</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
                           </td>
                           <td className="p-3 flex items-center gap-3">
                             <img
@@ -2231,7 +2384,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               className={`w-10 h-10 object-contain rounded-lg border border-slate-200 bg-white p-1 shrink-0 ${isLive ? '' : 'opacity-60 grayscale-[35%]'}`}
                             />
                             <div>
-                              <p className={`font-bold leading-snug ${isLive ? 'text-slate-900' : 'text-slate-600'}`}>{p.name}</p>
+                              <div className="flex items-center gap-1.5">
+                                <p className={`font-bold leading-snug ${isLive ? 'text-slate-900' : 'text-slate-600'}`}>{p.name}</p>
+                                {isLive ? (
+                                  <span className="bg-emerald-100 text-emerald-800 border border-emerald-300 px-1.5 py-0.2 rounded text-[9px] font-black uppercase">LIVE</span>
+                                ) : (
+                                  <span className="bg-slate-200 text-slate-600 px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase">HIDDEN</span>
+                                )}
+                              </div>
                               <p className="text-[10px] text-slate-500">{p.brand} • {p.unit}</p>
                             </div>
                           </td>
@@ -2243,11 +2403,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <td className="p-3">
                             <span className="font-black text-slate-900">₹{p.price}</span>
                             <span className="text-[10px] text-slate-400 line-through ml-1">₹{p.mrp}</span>
-                          </td>
-                          <td className="p-3">
-                            <span className="bg-amber-50 text-amber-900 border border-amber-200/80 px-2 py-0.5 rounded text-[10px] font-extrabold inline-flex items-center gap-1">
-                              🏷️ {p.gstRate !== undefined ? `${p.gstRate}%` : '5%'} GST
-                            </span>
                           </td>
                           <td className="p-3">
                             <div className="flex items-center gap-1">
@@ -2277,6 +2432,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {p.isOrganic && <span className="bg-emerald-100 text-emerald-900 px-1.5 py-0.5 rounded text-[9px] font-bold">Organic</span>}
                           </td>
                           <td className="p-3 text-right space-x-1 flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              disabled={isToggling}
+                              onClick={() => handleToggleProductEnabled(p, !isLive)}
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold transition-all border cursor-pointer disabled:opacity-60 inline-flex items-center gap-1 ${
+                                isLive
+                                  ? 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300'
+                                  : 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700 shadow-2xs'
+                              }`}
+                              title={isLive ? 'Disable product on customer store' : 'Enable product on customer store'}
+                            >
+                              {isLive ? (
+                                <>
+                                  <EyeOff className="w-3 h-3" />
+                                  <span>Disable</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="w-3 h-3" />
+                                  <span>Enable</span>
+                                </>
+                              )}
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleToggleProductOfferFlag(p, 'isPopular')}
@@ -5370,7 +5548,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </span>
                       </h4>
                       <p className="text-[11px] text-slate-300 font-medium">
-                        Change store logo image displayed on App Header, Mobile Navigation, Footer & Tax Invoices
+                        Change store logo image displayed on App Header, Mobile Navigation, Footer & Order Invoices
                       </p>
                     </div>
                   </div>
@@ -5517,145 +5695,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </div>
 
-                  </div>
-                </div>
-              </div>
-
-              {/* DEDICATED GST & TAX CONFIGURATION CARD */}
-              <div className="sm:col-span-2 bg-gradient-to-br from-amber-50/90 via-amber-50/40 to-orange-50/40 p-5 rounded-2xl border border-amber-200/90 space-y-4 shadow-2xs">
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-amber-200/80 pb-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center font-black shadow-xs shrink-0">
-                      🏷️
-                    </div>
-                    <div>
-                      <h4 className="font-extrabold text-sm text-amber-950 flex items-center gap-2">
-                        <span>GST & Tax Compliance Settings</span>
-                        <span className="bg-amber-200 text-amber-950 text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider">
-                          Indian Tax Engine
-                        </span>
-                      </h4>
-                      <p className="text-[11px] text-amber-800 font-medium">
-                        Configure store GSTIN identification, default tax percentage, and automated tax billing options
-                      </p>
-                    </div>
-                  </div>
-
-                  <span className="bg-emerald-100 text-emerald-900 font-extrabold text-[11px] px-3 py-1 rounded-xl border border-emerald-300 shrink-0">
-                    Active GST Rate: {settings.gstPercentage ?? 5}%
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* GSTIN Number */}
-                  <div>
-                    <label className="block font-extrabold text-amber-950 mb-1">
-                      GSTIN Number (15-Digit Tax ID) *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={settings.gstin}
-                      onChange={(e) => setSettings({ ...settings, gstin: e.target.value.toUpperCase() })}
-                      className="w-full bg-white border border-amber-300 rounded-xl p-2.5 font-mono font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none uppercase shadow-2xs"
-                      placeholder="e.g. 33AAAAA0000A1Z5"
-                    />
-                    <p className="text-[10px] text-amber-800/80 mt-1 font-medium">
-                      Appears on customer tax invoices & receipts
-                    </p>
-                  </div>
-
-                  {/* Store Default GST Percentage */}
-                  <div>
-                    <label className="block font-extrabold text-amber-950 mb-1">
-                      Default Store GST Percentage (%)
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min={0}
-                        max={28}
-                        step={0.5}
-                        required
-                        value={settings.gstPercentage ?? 5}
-                        onChange={(e) => setSettings({ ...settings, gstPercentage: Number(e.target.value) })}
-                        className="w-24 bg-white border border-amber-300 rounded-xl p-2.5 font-extrabold text-slate-900 focus:ring-2 focus:ring-amber-500 shadow-2xs text-center"
-                      />
-                      <span className="font-extrabold text-amber-900 text-sm">%</span>
-                      
-                      {/* Quick Preset Buttons */}
-                      <div className="flex items-center gap-1 overflow-x-auto">
-                        {[0, 5, 12, 18, 28].map((rate) => (
-                          <button
-                            key={rate}
-                            type="button"
-                            onClick={() => setSettings({ ...settings, gstPercentage: rate })}
-                            className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black transition-all cursor-pointer ${
-                              (settings.gstPercentage ?? 5) === rate
-                                ? 'bg-amber-500 text-slate-950 border border-amber-600 shadow-xs'
-                                : 'bg-white text-slate-700 border border-amber-200 hover:bg-amber-100'
-                            }`}
-                          >
-                            {rate}%
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* GST Calculation Mode */}
-                  <div>
-                    <label className="block font-extrabold text-amber-950 mb-1">
-                      GST Tax Inclusion Mode
-                    </label>
-                    <select
-                      value={settings.gstTaxType || 'Inclusive'}
-                      onChange={(e) => setSettings({ ...settings, gstTaxType: e.target.value as 'Inclusive' | 'Exclusive' })}
-                      className="w-full bg-white border border-amber-300 rounded-xl p-2.5 font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 shadow-2xs"
-                    >
-                      <option value="Inclusive">Price Inclusive of GST Tax (MRP includes GST)</option>
-                      <option value="Exclusive">Price Exclusive of GST (Added at Checkout)</option>
-                    </select>
-                  </div>
-
-                  {/* Options Toggles */}
-                  <div className="space-y-2 pt-1">
-                    <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={settings.enableGstInvoice !== false}
-                        onChange={(e) => setSettings({ ...settings, enableGstInvoice: e.target.checked })}
-                        className="w-4 h-4 text-amber-600 rounded border-amber-300 focus:ring-amber-500 cursor-pointer"
-                      />
-                      <span className="text-xs font-bold text-amber-950">
-                        Generate Print Tax Invoice with CGST / SGST Breakups
-                      </span>
-                    </label>
-
-                    <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={settings.showHsnCodes !== false}
-                        onChange={(e) => setSettings({ ...settings, showHsnCodes: e.target.checked })}
-                        className="w-4 h-4 text-amber-600 rounded border-amber-300 focus:ring-amber-500 cursor-pointer"
-                      />
-                      <span className="text-xs font-bold text-amber-950">
-                        Print HSN/SAC Codes on Order Invoices
-                      </span>
-                    </label>
-                  </div>
-                </div>
-
-                {/* Compliance Summary Footer */}
-                <div className="bg-amber-100/70 p-3 rounded-xl border border-amber-300/80 flex flex-col sm:flex-row items-center justify-between text-[11px] text-amber-900 font-bold gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-emerald-700 font-black">✓ GST TAX READY</span>
-                    <span>• GSTIN: <code className="bg-white px-1.5 py-0.5 rounded border border-amber-200 font-mono text-slate-900">{settings.gstin || '33AAAAA0000A1Z5'}</code></span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span>CGST: {(settings.gstPercentage ?? 5) / 2}%</span>
-                    <span>SGST: {(settings.gstPercentage ?? 5) / 2}%</span>
-                    <span>Total: {settings.gstPercentage ?? 5}%</span>
                   </div>
                 </div>
               </div>
@@ -6429,34 +6468,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 bg-amber-50/60 p-3 rounded-xl border border-amber-200/70">
-                <div>
-                  <label className="block font-bold text-amber-950 mb-1">GST Tax Rate (%)</label>
-                  <select
-                    value={productForm.gstRate ?? 5}
-                    onChange={(e) => setProductForm({ ...productForm, gstRate: Number(e.target.value) })}
-                    className="w-full bg-white border border-amber-300 rounded-xl p-2 font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                  >
-                    <option value={0}>0% (GST Exempt / Fresh Organic)</option>
-                    <option value={5}>5% (Standard Grocery / Daily Essentials)</option>
-                    <option value={12}>12% (Processed Foods / Beverages)</option>
-                    <option value={18}>18% (Packaged Goods / Household)</option>
-                    <option value={28}>28% (Luxury Goods)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-bold text-amber-950 mb-1">HSN / SAC Code</label>
-                  <input
-                    type="text"
-                    value={productForm.hsnCode || ''}
-                    onChange={(e) => setProductForm({ ...productForm, hsnCode: e.target.value })}
-                    placeholder="e.g. 0709"
-                    className="w-full bg-white border border-amber-300 rounded-xl p-2 font-mono text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Unit Size (e.g. 1 kg, 500 g, 1 Litre, 1 Pack)</label>
                 <input
@@ -6479,29 +6490,49 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 ></textarea>
               </div>
 
-              {/* Customer Store Visibility Toggle */}
-              <div className="bg-emerald-50/70 p-3 rounded-xl border border-emerald-200 flex items-center justify-between gap-3">
-                <label className="flex items-center gap-2.5 cursor-pointer flex-1">
-                  <input
-                    type="checkbox"
-                    checked={productForm.isEnabled !== false}
-                    onChange={(e) => setProductForm({ ...productForm, isEnabled: e.target.checked })}
-                    className="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600 cursor-pointer"
-                  />
+              {/* Customer Store Visibility Controls */}
+              <div className="bg-emerald-50/70 p-3 rounded-xl border border-emerald-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
                   <div>
                     <span className="font-extrabold text-emerald-950 text-xs block">
-                      Show on Customer Store (Enabled)
+                      Customer Store Visibility
                     </span>
                     <span className="text-[10px] text-emerald-800 font-medium">
-                      Uncheck to keep this product disabled and hidden from customer pages.
+                      Choose whether this product is visible on the customer page.
                     </span>
                   </div>
-                </label>
-                <span className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
-                  productForm.isEnabled !== false ? 'bg-emerald-600 text-white' : 'bg-slate-300 text-slate-700'
-                }`}>
-                  {productForm.isEnabled !== false ? 'LIVE' : 'DISABLED'}
-                </span>
+                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                    productForm.isEnabled !== false ? 'bg-emerald-600 text-white' : 'bg-slate-300 text-slate-700'
+                  }`}>
+                    {productForm.isEnabled !== false ? 'LIVE' : 'DISABLED'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setProductForm({ ...productForm, isEnabled: true })}
+                    className={`py-2 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      productForm.isEnabled !== false
+                        ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-emerald-50'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Enable (Show on Store)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProductForm({ ...productForm, isEnabled: false })}
+                    className={`py-2 px-3 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      productForm.isEnabled === false
+                        ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50'
+                    }`}
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>Disable (Hide)</span>
+                  </button>
+                </div>
               </div>
 
               {/* Tag Options */}
@@ -6702,7 +6733,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* Tax Invoice Modal */}
+      {/* Order Invoice Modal */}
       {selectedOrderForInvoice && settings && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 space-y-4">
@@ -6711,7 +6742,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div>
                 <h2 className="font-brand-serif font-black text-xl text-emerald-800 tracking-normal">{settings.storeName}</h2>
                 <p className="text-[10px] text-slate-500">{settings.address}, {settings.city} | Phone: {settings.phone}</p>
-                <p className="text-[10px] font-bold text-slate-700">GSTIN: {settings.gstin}</p>
               </div>
               <button onClick={() => setSelectedOrderForInvoice(null)} className="text-slate-400 hover:text-slate-800 text-sm font-bold">✕</button>
             </div>
@@ -6747,11 +6777,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             <div className="text-xs space-y-1 font-bold text-slate-800 pt-2 border-t border-slate-200 text-right">
               <p>Subtotal: ₹{selectedOrderForInvoice.subtotal}</p>
-              <div className="bg-amber-50/80 p-2 rounded-lg border border-amber-200 text-right space-y-0.5 text-[11px] my-1">
-                <p className="text-slate-700 font-bold">CGST ({((settings.gstPercentage ?? 5) / 2)}%): ₹{Math.round((selectedOrderForInvoice.gstAmount || 0) / 2)}</p>
-                <p className="text-slate-700 font-bold">SGST ({((settings.gstPercentage ?? 5) / 2)}%): ₹{Math.round((selectedOrderForInvoice.gstAmount || 0) / 2)}</p>
-                <p className="font-extrabold text-amber-950 border-t border-amber-200/80 pt-0.5 mt-0.5">Total GST Tax ({settings.gstPercentage ?? 5}%): ₹{selectedOrderForInvoice.gstAmount}</p>
-              </div>
               <p>Delivery Fee: ₹{selectedOrderForInvoice.deliveryFee}</p>
               {selectedOrderForInvoice.discountAmount > 0 && <p className="text-amber-800">Discount: -₹{selectedOrderForInvoice.discountAmount}</p>}
               <p className="text-sm font-black text-emerald-800">Grand Total: ₹{selectedOrderForInvoice.totalAmount}</p>
@@ -6769,16 +6794,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 }}
                 className="flex-1 bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs py-2.5 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Printer className="w-4 h-4" /> Print Tax Invoice
+                <Printer className="w-4 h-4" /> Print Invoice
               </button>
               <button
                 type="button"
                 onClick={() => {
                   const inv = selectedOrderForInvoice;
                   const lines = [
-                    `${settings.storeName || "Vicky's Mart"} - TAX INVOICE`,
+                    `${settings.storeName || "Vicky's Mart"} - ORDER INVOICE`,
                     `${settings.address || ''}, ${settings.city || ''} | Phone: ${settings.phone || ''}`,
-                    `GSTIN: ${settings.gstin || ''}`,
                     '----------------------------------------',
                     `Invoice #: ${inv.orderNumber}`,
                     `Date: ${new Date(inv.createdAt).toLocaleString()}`,
@@ -6787,7 +6811,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     ...inv.items.map(it => `${it.productName} (${it.unit}) x${it.quantity} @ Rs.${it.price} = Rs.${it.price * it.quantity}`),
                     '----------------------------------------',
                     `Subtotal: Rs.${inv.subtotal}`,
-                    `GST (${settings.gstPercentage ?? 5}%): Rs.${inv.gstAmount || 0}`,
                     `Delivery Fee: Rs.${inv.deliveryFee}`,
                     ...(inv.discountAmount > 0 ? [`Discount: -Rs.${inv.discountAmount}`] : []),
                     `Grand Total: Rs.${inv.totalAmount}`

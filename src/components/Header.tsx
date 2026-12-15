@@ -1219,7 +1219,7 @@ export const Header: React.FC<HeaderProps> = ({
               <div>
                 <h4 className="font-extrabold text-slate-900 text-sm mb-1">💳 Transparent Pricing & Billing</h4>
                 <p>
-                  All displayed prices include applicable taxes. We accept Cash on Delivery (COD), UPI (GPay/PhonePe/Paytm), and online debit/credit cards with zero surcharge fees.
+                  All displayed prices are final with zero hidden charges. We accept Cash on Delivery (COD), UPI (GPay/PhonePe/Paytm), and online debit/credit cards with zero surcharge fees.
                 </p>
               </div>
 

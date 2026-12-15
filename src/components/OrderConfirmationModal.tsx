@@ -127,10 +127,6 @@ export const OrderConfirmationModal: React.FC<OrderConfirmationModalProps> = ({
               <span>₹{activeOrder.subtotal}</span>
             </div>
             <div className="flex justify-between font-semibold">
-              <span>GST (5%)</span>
-              <span>₹{activeOrder.gstAmount}</span>
-            </div>
-            <div className="flex justify-between font-semibold">
               <span>Delivery Fee</span>
               <span>{activeOrder.deliveryFee === 0 ? "FREE" : `₹${activeOrder.deliveryFee}`}</span>
             </div>

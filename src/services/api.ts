@@ -4,7 +4,7 @@ async function fetchJsonWithRetry<T>(url: string, init?: RequestInit, retries = 
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(url, init);
+      const res = await fetch(url, { cache: 'no-store', ...init });
       if (!res.ok) {
         if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < retries) {
           await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
@@ -152,9 +152,14 @@ export const api = {
   async updateSettings(settings: Partial<StoreSettings>): Promise<StoreSettings> {
     const res = await fetch('/api/settings', {
       method: 'PUT',
+      cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings)
     });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: 'Failed to update store settings' }));
+      throw new Error(err.error || 'Failed to update store settings');
+    }
     return await res.json();
   },
 
@@ -247,31 +252,59 @@ export const api = {
   },
 
   async toggleProductEnabled(id: string, isEnabled: boolean): Promise<Product> {
-    const res = await fetch(`/api/products/${id}/enabled`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ isEnabled })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Failed to toggle product visibility' }));
-      throw new Error(err.error || 'Failed to toggle product visibility');
+    const encodedId = encodeURIComponent(id);
+    const tryToggle = async (url: string, method: 'POST' | 'PATCH' | 'PUT') => {
+      const res = await fetch(url, {
+        method,
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isEnabled })
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        const err = contentType.includes('application/json')
+          ? await res.json().catch(() => ({ error: 'Failed to toggle product visibility' }))
+          : { error: `HTTP ${res.status}` };
+        throw new Error(err.error || 'Failed to toggle product visibility');
+      }
+      return (await res.json()) as Product;
+    };
+
+    try {
+      return await tryToggle(`/api/products/${encodedId}/enabled`, 'POST');
+    } catch {
+      try {
+        return await tryToggle(`/api/products/${encodedId}/enabled`, 'PATCH');
+      } catch {
+        return await tryToggle(`/api/products/${encodedId}`, 'PUT');
+      }
     }
-    return await res.json();
   },
 
-  async bulkSetProductsEnabled(isEnabled: boolean, category?: string): Promise<{
+  async bulkSetProductsEnabled(
+    isEnabled: boolean,
+    categoryOrOptions?: string | { category?: string; productIds?: string[] }
+  ): Promise<{
     success: boolean;
     isEnabled: boolean;
     updatedCount: number;
     totalCount: number;
   }> {
+    const payload = typeof categoryOrOptions === 'string'
+      ? { isEnabled, category: categoryOrOptions }
+      : { isEnabled, ...(categoryOrOptions || {}) };
+
     const res = await fetch('/api/products/bulk-enabled', {
       method: 'POST',
+      cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ isEnabled, category })
+      body: JSON.stringify(payload)
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Failed to update products visibility' }));
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      const err = contentType.includes('application/json')
+        ? await res.json().catch(() => ({ error: 'Failed to update products visibility' }))
+        : { error: 'Failed to update products visibility' };
       throw new Error(err.error || 'Failed to update products visibility');
     }
     return await res.json();

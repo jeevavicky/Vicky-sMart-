@@ -369,8 +369,10 @@ export default function App() {
     }, 2800);
   };
 
-  const fetchStoreData = async () => {
-    setLoading(true);
+  const fetchStoreData = async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const [stData, catData, prodData, bannerData, quadData, sliderData] = await Promise.all([
         api.getSettings(),
@@ -389,7 +391,9 @@ export default function App() {
     } catch (e) {
       console.error("Error fetching store data", e);
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   };
 
@@ -770,8 +774,11 @@ export default function App() {
         <AdminDashboard
           currentAdmin={adminUser}
           onLogoutAdmin={handleAdminLogout}
-          onExitAdmin={() => setIsAdminMode(false)}
-          onRefreshCustomerStore={fetchStoreData}
+          onExitAdmin={() => {
+            setIsAdminMode(false);
+            fetchStoreData(true);
+          }}
+          onRefreshCustomerStore={() => fetchStoreData(true)}
         />
         <AdminAuthModal
           isOpen={adminAuthModalOpen}
@@ -985,11 +992,11 @@ export default function App() {
                         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3 shadow-2xs">
                           <SearchX className="w-12 h-12 text-slate-300 mx-auto" />
                           <h3 className="font-extrabold text-slate-800 text-base">
-                            {products.length === 0 ? "Store Catalog is Empty" : "No grocery items found"}
+                            {products.length === 0 ? "No Products Enabled Yet" : "No grocery items found"}
                           </h3>
                           <p className="text-xs text-slate-500 max-w-md mx-auto">
                             {products.length === 0
-                              ? "All previous products have been removed. You can now add your own products and categories via the Admin Dashboard."
+                              ? "All catalog products are currently disabled. Enable products in the Admin Dashboard to show them on the customer page."
                               : "We couldn't find any items matching your filters. Try clearing your search or switching categories."}
                           </p>
                           {products.length === 0 ? (
@@ -1004,7 +1011,7 @@ export default function App() {
                               className="bg-[#15733A] hover:bg-[#116030] text-white border border-emerald-700/20 font-bold text-xs px-5 py-2.5 rounded-xl transition-all shadow-xs cursor-pointer inline-flex items-center gap-2"
                             >
                               <Store className="w-4 h-4" />
-                              <span>Open Admin Panel to Add Products</span>
+                              <span>Open Admin Panel to Enable Products</span>
                             </button>
                           ) : (
                             <button

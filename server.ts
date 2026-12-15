@@ -1,4 +1,5 @@
 import http from "http";
+import fs from "fs";
 import express from "express";
 import path from "path";
 import compression from "compression";
@@ -39,10 +40,80 @@ async function startServer() {
     next(err);
   });
 
+  // Disk-backed product visibility persistence (survives server restarts)
+  const visibilityFilePath = path.join(process.cwd(), "data", "product-visibility.json");
+  const loadSavedVisibility = (): Record<string, boolean> => {
+    try {
+      if (fs.existsSync(visibilityFilePath)) {
+        const raw = fs.readFileSync(visibilityFilePath, "utf-8");
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return parsed as Record<string, boolean>;
+        }
+      }
+    } catch (err) {
+      console.warn("Could not read saved product visibility:", err);
+    }
+    return {};
+  };
+
+  const saveProductVisibility = (list: Product[]) => {
+    try {
+      const dir = path.dirname(visibilityFilePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      // Compactly persist only enabled IDs (plus explicit false if any future default changes)
+      const map: Record<string, boolean> = {};
+      for (const p of list) {
+        if (p.isEnabled === true) {
+          map[p.id] = true;
+        }
+      }
+      fs.writeFileSync(visibilityFilePath, JSON.stringify(map), "utf-8");
+    } catch (err) {
+      console.warn("Could not persist product visibility:", err);
+    }
+  };
+
+  const savedVisibilityMap = loadSavedVisibility();
+
+  // Disk-backed store settings persistence (preserves GST off/rate & admin settings across restarts)
+  const settingsFilePath = path.join(process.cwd(), "data", "store-settings.json");
+  const loadSavedSettings = (): Partial<StoreSettings> => {
+    try {
+      if (fs.existsSync(settingsFilePath)) {
+        const raw = fs.readFileSync(settingsFilePath, "utf-8");
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return parsed as Partial<StoreSettings>;
+        }
+      }
+    } catch (err) {
+      console.warn("Could not read saved store settings:", err);
+    }
+    return {};
+  };
+
+  const saveStoreSettings = (nextSettings: StoreSettings) => {
+    try {
+      const dir = path.dirname(settingsFilePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(settingsFilePath, JSON.stringify(nextSettings, null, 2), "utf-8");
+    } catch (err) {
+      console.warn("Could not persist store settings:", err);
+    }
+  };
+
   // In-memory persistent database store
-  let storeSettings: StoreSettings = { ...INITIAL_STORE_SETTINGS };
+  let storeSettings: StoreSettings = { ...INITIAL_STORE_SETTINGS, ...loadSavedSettings() };
   let categories: Category[] = [...INITIAL_CATEGORIES];
-  let products: Product[] = INITIAL_PRODUCTS.map(p => ({ ...p, isEnabled: p.isEnabled === true }));
+  let products: Product[] = INITIAL_PRODUCTS.map(p => ({
+    ...p,
+    isEnabled: savedVisibilityMap[p.id] === true ? true : p.isEnabled === true
+  }));
   let coupons: Coupon[] = [...INITIAL_COUPONS];
   let customers: Customer[] = [...INITIAL_CUSTOMERS];
   let orders: Order[] = [...INITIAL_ORDERS];
@@ -174,11 +245,13 @@ async function startServer() {
   });
 
   app.get("/api/settings", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     res.json(storeSettings);
   });
 
   app.put("/api/settings", (req, res) => {
     storeSettings = { ...storeSettings, ...req.body };
+    saveStoreSettings(storeSettings);
     res.json(storeSettings);
   });
 
@@ -336,6 +409,7 @@ async function startServer() {
 
   // 3. Products
   app.get("/api/products", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     const { category, search, sort, featured, offer, inStock, includeDisabled } = req.query;
 
     let filtered = includeDisabled === "true"
@@ -419,21 +493,30 @@ async function startServer() {
       isOrganic: Boolean(isOrganic),
       isEnabled: isEnabled !== undefined ? Boolean(isEnabled) : true,
       sku: sku || `NMM-${Math.floor(1000 + Math.random() * 9000)}`,
-      gstRate: gstRate !== undefined ? Number(gstRate) : 5,
+      gstRate: gstRate !== undefined ? Number(gstRate) : 0,
       hsnCode: hsnCode || ""
     };
 
     products.unshift(newProd);
+    saveProductVisibility(products);
     syncCategoryCounts();
     res.status(201).json(newProd);
   });
 
   app.post("/api/products/bulk-enabled", (req, res) => {
-    const { isEnabled, category } = req.body;
+    const { isEnabled, category, productIds } = req.body;
     const targetEnabled = Boolean(isEnabled);
+    const idSet = Array.isArray(productIds) && productIds.length > 0
+      ? new Set(productIds.map((id: unknown) => String(id)))
+      : null;
     let updatedCount = 0;
 
     products = products.map((p) => {
+      if (idSet) {
+        if (!idSet.has(String(p.id))) return p;
+        updatedCount++;
+        return { ...p, isEnabled: targetEnabled };
+      }
       if (category && category !== "All" && p.category.toLowerCase() !== String(category).toLowerCase()) {
         return p;
       }
@@ -441,6 +524,7 @@ async function startServer() {
       return { ...p, isEnabled: targetEnabled };
     });
 
+    saveProductVisibility(products);
     syncCategoryCounts();
     res.json({
       success: true,
@@ -465,20 +549,27 @@ async function startServer() {
       isEnabled: req.body.isEnabled !== undefined ? Boolean(req.body.isEnabled) : products[index].isEnabled
     };
 
+    saveProductVisibility(products);
     syncCategoryCounts();
     res.json(products[index]);
   });
 
-  app.patch("/api/products/:id/enabled", (req, res) => {
-    const product = products.find(p => p.id === req.params.id);
+  const handleToggleProductEnabled = (req: express.Request, res: express.Response) => {
+    const product = products.find(p => String(p.id) === String(req.params.id));
     if (!product) {
       return res.status(404).json({ error: "Product not found" });
     }
 
-    product.isEnabled = req.body.isEnabled !== undefined ? Boolean(req.body.isEnabled) : !product.isEnabled;
+    product.isEnabled = req.body && req.body.isEnabled !== undefined
+      ? Boolean(req.body.isEnabled)
+      : !(product.isEnabled === true);
+    saveProductVisibility(products);
     syncCategoryCounts();
     res.json(product);
-  });
+  };
+
+  app.patch("/api/products/:id/enabled", handleToggleProductEnabled);
+  app.post("/api/products/:id/enabled", handleToggleProductEnabled);
 
   app.patch("/api/products/:id/stock", (req, res) => {
     const product = products.find(p => p.id === req.params.id);
@@ -535,7 +626,7 @@ async function startServer() {
         isEnabled: item.isEnabled === true,
         isOneRupeeZone: Boolean(item.isOneRupeeZone),
         sku: item.sku || `NMM-${Math.floor(1000 + Math.random() * 9000)}`,
-        gstRate: item.gstRate !== undefined ? Number(item.gstRate) : 5,
+        gstRate: item.gstRate !== undefined ? Number(item.gstRate) : 0,
         hsnCode: item.hsnCode || "",
         tags: Array.isArray(item.tags) ? item.tags : []
       }));
@@ -584,7 +675,7 @@ async function startServer() {
             isEnabled: item.isEnabled === true,
             isOneRupeeZone: Boolean(item.isOneRupeeZone),
             sku: item.sku || `NMM-${Math.floor(1000 + Math.random() * 9000)}`,
-            gstRate: item.gstRate !== undefined ? Number(item.gstRate) : 5,
+            gstRate: item.gstRate !== undefined ? Number(item.gstRate) : 0,
             hsnCode: item.hsnCode || "",
             tags: Array.isArray(item.tags) ? item.tags : []
           };
@@ -636,6 +727,7 @@ async function startServer() {
 
   app.post("/api/products/reset-initial", (req, res) => {
     products = INITIAL_PRODUCTS.map(p => ({ ...p, isEnabled: false }));
+    saveProductVisibility(products);
     syncCategoryCounts();
     res.json({ success: true, message: "Products restored to default catalog (disabled)", count: products.length });
   });
@@ -1040,8 +1132,7 @@ async function startServer() {
     const deliveryFee = matchedPinObj?.customDeliveryFee !== undefined
       ? matchedPinObj.customDeliveryFee
       : (subtotal >= storeSettings.freeDeliveryThreshold ? 0 : storeSettings.defaultDeliveryFee);
-    const gstRate = storeSettings.gstPercentage ?? 5;
-    const gstAmount = Math.round((subtotal * gstRate) / 100);
+    const gstAmount = 0;
     const totalAmount = Math.max(0, subtotal + deliveryFee - discountAmount);
 
     const newOrder: Order = {
@@ -1984,6 +2075,7 @@ async function startServer() {
   });
 
   app.get("/api/admin/bootstrap", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     syncCategoryCounts();
     const sortedOrders = [...orders].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()

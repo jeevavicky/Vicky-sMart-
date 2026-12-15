@@ -648,7 +648,7 @@ export const ProductImportExportModal: React.FC<ProductImportExportModalProps> =
                     <div>
                       <span className="text-xs font-black text-slate-900 block">JSON (.json) - Full Data</span>
                       <span className="text-[11px] text-slate-500 mt-0.5 block">
-                        Raw structured catalog with tags, rating, GST and complete metadata.
+                        Raw structured catalog with tags, rating, and complete metadata.
                       </span>
                     </div>
                   </button>
@@ -659,7 +659,7 @@ export const ProductImportExportModal: React.FC<ProductImportExportModalProps> =
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
                 <p className="text-[11px] font-extrabold text-slate-700 uppercase">Export Columns Included:</p>
                 <div className="flex flex-wrap gap-1.5">
-                  {['Product ID', 'Name', 'Category', 'Brand', 'Price', 'MRP', 'Unit', 'Stock Qty', 'SKU', 'GST Rate', 'HSN Code', 'Tags', 'Image URL', 'Description'].map((col) => (
+                  {['Product ID', 'Name', 'Category', 'Brand', 'Price', 'MRP', 'Unit', 'Stock Qty', 'SKU', 'Tags', 'Image URL', 'Description'].map((col) => (
                     <span key={col} className="bg-white border border-slate-200 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-md shadow-2xs">
                       {col}
                     </span>

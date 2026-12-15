@@ -26,8 +26,6 @@ export function exportProductsToCSV(products: Product[]): string {
     'unit',
     'stock',
     'sku',
-    'gstRate',
-    'hsnCode',
     'isPopular',
     'isOffer',
     'isOrganic',
@@ -47,8 +45,6 @@ export function exportProductsToCSV(products: Product[]): string {
     escapeCSVCell(p.unit || '1 unit'),
     escapeCSVCell(p.stock ?? 10),
     escapeCSVCell(p.sku || ''),
-    escapeCSVCell(p.gstRate ?? 5),
-    escapeCSVCell(p.hsnCode || ''),
     escapeCSVCell(p.isPopular ? 'true' : 'false'),
     escapeCSVCell(p.isOffer ? 'true' : 'false'),
     escapeCSVCell(p.isOrganic ? 'true' : 'false'),
@@ -297,7 +293,7 @@ export function parseProductsFromCSV(
 
     const rawGst = getHeaderValue(row, 'gstrate', 'gst', 'tax', 'taxrate');
     const parsedGst = parseFloat(rawGst);
-    const gstRate = !isNaN(parsedGst) ? parsedGst : 5;
+    const gstRate = !isNaN(parsedGst) ? parsedGst : 0;
 
     const hsnCode = getHeaderValue(row, 'hsncode', 'hsn', 'hsnno') || '';
 
@@ -405,7 +401,7 @@ export function parseProductsFromJSON(
         unit: String(item.unit || item.packSize || '1 unit').trim(),
         stock: typeof item.stock === 'number' ? Math.max(0, item.stock) : 25,
         sku: String(item.sku || `NMM-${Math.floor(1000 + Math.random() * 9000)}`).trim(),
-        gstRate: typeof item.gstRate === 'number' ? item.gstRate : 5,
+        gstRate: typeof item.gstRate === 'number' ? item.gstRate : 0,
         hsnCode: item.hsnCode ? String(item.hsnCode).trim() : '',
         isPopular: Boolean(item.isPopular || item.trending),
         isOffer: Boolean(item.isOffer || item.offer),
