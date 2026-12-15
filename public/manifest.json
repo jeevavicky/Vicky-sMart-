@@ -1,0 +1,17 @@
+{
+  "short_name": "Vicky's Mart",
+  "name": "Vicky's Mart - Grocery & Daily Essentials",
+  "icons": [
+    {
+      "src": "/assets/aistudio/IMG_3128_890cd1e3.jpeg",
+      "type": "image/jpeg",
+      "sizes": "512x512"
+    }
+  ],
+  "start_url": "/",
+  "background_color": "#F7FAF8",
+  "theme_color": "#15733A",
+  "display": "standalone",
+  "orientation": "portrait",
+  "description": "Vicky's Mart Online Grocery Shopping App"
+}
