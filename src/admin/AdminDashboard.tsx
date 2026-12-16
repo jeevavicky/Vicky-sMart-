@@ -5,6 +5,20 @@ import {
   CustomerSuggestion, SuggestionType, SuggestionStatus
 } from '../types';
 import { api } from '../services/api';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { auth, signInAdminWithGoogle, signOutFirebaseAdmin, parseFirestoreErrorMessage } from '../firebase';
+import {
+  subscribeToAdminProducts,
+  checkIsAuthorizedFirebaseAdmin,
+  setProductEnabledInFirestore,
+  bulkSetProductsEnabledInFirestore,
+  saveProductInFirestore,
+  updateProductStockInFirestore,
+  deleteProductInFirestore,
+  bulkImportProductsInFirestore,
+  resetFirestoreCatalogOverrides,
+} from '../services/firestoreProducts';
+import { VADAMALAI_PRODUCTS } from '../data/vadamalaiProducts';
 import { calculateRiderEarningForOrder } from '../utils/riderEarning';
 import { fileToBase64 } from '../utils/imageHelper';
 import { SuggestionsManagementTab } from './SuggestionsManagementTab';
@@ -38,9 +52,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'categories' | 'banners' | 'showcase' | 'orders' | 'riders' | 'customers' | 'coupons' | 'pincodes' | 'suggestions' | 'reports' | 'settings' | 'superadmin'>('overview');
 
   const [stats, setStats] = useState<AdminStats | null>(null);
-  const [products, setProducts] = useState<Product[]>([]);
-  const productsRef = useRef<Product[]>([]);
+  const [products, setProducts] = useState<Product[]>(() => VADAMALAI_PRODUCTS);
+  const productsRef = useRef<Product[]>(VADAMALAI_PRODUCTS);
   productsRef.current = products;
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  const [isFirebaseAdmin, setIsFirebaseAdmin] = useState(false);
+  const [firebaseAuthBusy, setFirebaseAuthBusy] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
   const [banners, setBanners] = useState<BannerSlide[]>([]);
   const [quadGroups, setQuadGroups] = useState<QuadCardGroup[]>([]);
@@ -447,7 +464,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
 
       if (sData) setStats(sData);
-      setProducts(pData);
       setCategories(cData);
       setOrders(oData);
       setCustomers(custData);
@@ -859,14 +875,60 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleConnectFirebaseAdmin = async (): Promise<boolean> => {
+    setFirebaseAuthBusy(true);
+    try {
+      const fbUser = await signInAdminWithGoogle();
+      const authorized = await checkIsAuthorizedFirebaseAdmin(fbUser);
+      if (!authorized) {
+        await signOutFirebaseAdmin();
+        setIsFirebaseAdmin(false);
+        showAdminToast(
+          `${fbUser.email || 'This account'} is not authorized as a Vicky's Mart Admin.`,
+          'error'
+        );
+        return false;
+      }
+      setFirebaseUser(fbUser);
+      setIsFirebaseAdmin(true);
+      showAdminToast(`Connected to Cloud Firestore as ${fbUser.email}`, 'success');
+      return true;
+    } catch (err: any) {
+      const msg = err?.code === 'auth/popup-closed-by-user'
+        ? 'Google sign-in was cancelled.'
+        : parseFirestoreErrorMessage(err);
+      showAdminToast(msg, 'error');
+      return false;
+    } finally {
+      setFirebaseAuthBusy(false);
+    }
+  };
+
+  const ensureFirebaseAdminReady = async (): Promise<boolean> => {
+    if (auth.currentUser && isFirebaseAdmin) return true;
+    if (auth.currentUser) {
+      const authorized = await checkIsAuthorizedFirebaseAdmin(auth.currentUser);
+      if (authorized) {
+        setIsFirebaseAdmin(true);
+        return true;
+      }
+    }
+    return await handleConnectFirebaseAdmin();
+  };
+
   const handleToggleProductOfferFlag = async (product: Product, field: 'isOffer' | 'isPopular') => {
     try {
-      const updated = { ...product, [field]: !product[field] };
-      await api.updateProduct(product.id, updated);
-      setProducts(prev => prev.map(p => p.id === product.id ? updated : p));
-      onRefreshCustomerStore();
+      const ready = await ensureFirebaseAdminReady();
+      if (!ready) return;
+      const updated = await saveProductInFirestore(
+        { ...product, [field]: !product[field] },
+        product
+      );
+      const nextList = productsRef.current.map(p => (p.id === product.id ? { ...p, ...updated } : p));
+      syncAdminProductsLocally(nextList);
+      showAdminToast(`Updated "${product.name}" in Cloud Firestore.`, 'success');
     } catch (err: any) {
-      showAdminToast(err?.message || 'Failed to update product tag.', 'error');
+      showAdminToast(parseFirestoreErrorMessage(err) || 'Failed to update product tag.', 'error');
     }
   };
 
@@ -964,26 +1026,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     loadData();
   }, []);
 
+  // Track Firebase Auth session for authorized Cloud Firestore writes
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        const authorized = await checkIsAuthorizedFirebaseAdmin(user);
+        setIsFirebaseAdmin(authorized);
+      } else {
+        setIsFirebaseAdmin(false);
+      }
+    });
+    return () => unsubAuth();
+  }, []);
+
+  // Real-time Cloud Firestore listener for Admin Dashboard product catalog
+  useEffect(() => {
+    const unsubProducts = subscribeToAdminProducts(
+      isFirebaseAdmin,
+      (mergedProducts) => {
+        syncAdminProductsLocally(mergedProducts);
+      },
+      (err) => {
+        console.error('Admin Firestore products listener error:', err);
+      }
+    );
+    return () => unsubProducts();
+  }, [isFirebaseAdmin]);
+
   // Handlers
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const ready = await ensureFirebaseAdminReady();
+      if (!ready) return;
       if (editingProduct) {
-        const updated = await api.updateProduct(editingProduct.id, productForm);
-        setProducts(prev => prev.map(p => (p.id === editingProduct.id ? { ...p, ...updated } : p)));
+        const updated = await saveProductInFirestore(productForm, editingProduct);
+        const nextList = productsRef.current.map(p => (p.id === editingProduct.id ? { ...p, ...updated } : p));
+        syncAdminProductsLocally(nextList);
       } else {
-        const created = await api.addProduct(productForm);
-        setProducts(prev => [created, ...prev]);
+        const created = await saveProductInFirestore(productForm, null);
+        syncAdminProductsLocally([created, ...productsRef.current.filter(p => p.id !== created.id)]);
         setProductPage(1);
       }
       setShowAddProductModal(false);
       setEditingProduct(null);
-      api.getCategories().then(setCategories).catch(() => {});
-      api.getAdminStats().then(setStats).catch(() => {});
-      onRefreshCustomerStore();
-      showAdminToast(editingProduct ? 'Product updated successfully!' : 'Product added to store catalog!');
+      showAdminToast(
+        editingProduct
+          ? 'Product updated and synced to Cloud Firestore!'
+          : 'Product added and synced to Cloud Firestore!'
+      );
     } catch (err: any) {
-      showAdminToast(err?.message || 'Failed to save product.', 'error');
+      showAdminToast(parseFirestoreErrorMessage(err) || 'Failed to save product.', 'error');
     }
   };
 
@@ -1028,6 +1122,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleToggleProductEnabled = async (prod: Product, explicitNext?: boolean) => {
     if (togglingProductIds[prod.id]) return;
+    const ready = await ensureFirebaseAdminReady();
+    if (!ready) return;
+
     const currentItem = productsRef.current.find(p => p.id === prod.id) || prod;
     const prevEnabled = currentItem.isEnabled === true;
     const nextEnabled = explicitNext !== undefined ? explicitNext : !prevEnabled;
@@ -1041,8 +1138,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setEditingProduct(prev => (prev && prev.id === prod.id ? { ...prev, isEnabled: nextEnabled } : prev));
 
     try {
-      const updated = await api.toggleProductEnabled(prod.id, nextEnabled);
-      const finalEnabled = updated?.isEnabled !== undefined ? Boolean(updated.isEnabled) : nextEnabled;
+      const updated = await setProductEnabledInFirestore(currentItem, nextEnabled);
+      const finalEnabled = updated.isEnabled === true;
       const confirmedList = productsRef.current.map(p =>
         p.id === prod.id ? { ...p, ...updated, isEnabled: finalEnabled } : p
       );
@@ -1050,8 +1147,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setEditingProduct(prev => (prev && prev.id === prod.id ? { ...prev, ...updated, isEnabled: finalEnabled } : prev));
       showAdminToast(
         finalEnabled
-          ? `"${prod.name}" enabled — now live on customer store!`
-          : `"${prod.name}" disabled — hidden from customer store.`,
+          ? `"${prod.name}" enabled in Firestore — live on all customer devices!`
+          : `"${prod.name}" disabled in Firestore — hidden from all customer devices.`,
         finalEnabled ? 'success' : 'info'
       );
     } catch (err: any) {
@@ -1061,7 +1158,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       );
       syncAdminProductsLocally(revertedList);
       setEditingProduct(prev => (prev && prev.id === prod.id ? { ...prev, isEnabled: prevEnabled } : prev));
-      showAdminToast(err?.message || 'Failed to update product visibility. Please retry.', 'error');
+      showAdminToast(parseFirestoreErrorMessage(err) || 'Failed to update product visibility. Please retry.', 'error');
     } finally {
       setTogglingProductIds(prev => {
         const next = { ...prev };
@@ -1079,29 +1176,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleSetSpecificProductsEnabled = async (ids: string[], targetEnabled: boolean, label?: string) => {
     if (!ids.length || bulkEnableBusy) return;
+    const ready = await ensureFirebaseAdminReady();
+    if (!ready) return;
+
     setBulkEnableBusy(true);
     const idSet = new Set(ids);
-    const previousSnapshot = productsRef.current
-      .map(p => (idSet.has(p.id) ? { id: p.id, isEnabled: p.isEnabled === true } : null))
-      .filter(Boolean) as { id: string; isEnabled: boolean }[];
+    const targetProducts = productsRef.current.filter(p => idSet.has(p.id));
+    const previousSnapshot = targetProducts.map(p => ({ id: p.id, isEnabled: p.isEnabled === true }));
 
     // Optimistic update
     const optimisticList = productsRef.current.map(p => (idSet.has(p.id) ? { ...p, isEnabled: targetEnabled } : p));
     syncAdminProductsLocally(optimisticList);
     try {
-      const res = await api.bulkSetProductsEnabled(targetEnabled, { productIds: ids });
+      const res = await bulkSetProductsEnabledInFirestore(targetProducts, targetEnabled);
       setSelectedProductIds(prev => prev.filter(id => !idSet.has(id)));
       showAdminToast(
         targetEnabled
-          ? `Enabled ${res.updatedCount.toLocaleString()} ${label || 'products'} — now visible on customer store!`
-          : `Disabled ${res.updatedCount.toLocaleString()} ${label || 'products'} — hidden from customer store.`,
+          ? `Enabled ${res.updatedCount.toLocaleString()} ${label || 'products'} in Cloud Firestore — live on all customer devices!`
+          : `Disabled ${res.updatedCount.toLocaleString()} ${label || 'products'} in Cloud Firestore — hidden from all customer devices.`,
         targetEnabled ? 'success' : 'info'
       );
     } catch (err: any) {
       const revertMap = new Map(previousSnapshot.map(item => [item.id, item.isEnabled]));
       const revertedList = productsRef.current.map(p => (revertMap.has(p.id) ? { ...p, isEnabled: revertMap.get(p.id) } : p));
       syncAdminProductsLocally(revertedList);
-      showAdminToast(err?.message || 'Failed to update selected products.', 'error');
+      showAdminToast(parseFirestoreErrorMessage(err) || 'Failed to update selected products.', 'error');
     } finally {
       setBulkEnableBusy(false);
     }
@@ -1113,24 +1212,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     openConfirmDialog({
       title: targetEnabled ? 'Enable Products on Store' : 'Disable Products on Store',
       message: targetEnabled
-        ? `Enable ${scopeLabel} so they appear on the customer store page?`
-        : `Disable ${scopeLabel}? Disabled products will be hidden from the customer store page until you enable them again.`,
+        ? `Enable ${scopeLabel} in Cloud Firestore so they appear immediately on all customer devices?`
+        : `Disable ${scopeLabel} in Cloud Firestore? Disabled products will be hidden immediately from all customer devices until enabled again.`,
       confirmLabel: targetEnabled ? 'Enable Products' : 'Disable Products',
       destructive: !targetEnabled,
       onConfirm: async () => {
-        const res = await api.bulkSetProductsEnabled(targetEnabled, scopeCategory);
-        const nextList = productsRef.current.map(p => {
-          if (scopeCategory && p.category.toLowerCase() !== scopeCategory.toLowerCase()) {
-            return p;
-          }
-          return { ...p, isEnabled: targetEnabled };
-        });
+        const ready = await ensureFirebaseAdminReady();
+        if (!ready) return;
+        const targetProducts = scopeCategory
+          ? productsRef.current.filter(p => p.category.toLowerCase() === scopeCategory.toLowerCase())
+          : productsRef.current;
+        const res = await bulkSetProductsEnabledInFirestore(targetProducts, targetEnabled);
+        const targetIds = new Set(targetProducts.map(p => p.id));
+        const nextList = productsRef.current.map(p =>
+          targetIds.has(p.id) ? { ...p, isEnabled: targetEnabled } : p
+        );
         syncAdminProductsLocally(nextList);
         setSelectedProductIds([]);
         showAdminToast(
           targetEnabled
-            ? `Enabled ${res.updatedCount.toLocaleString()} products on the customer store!`
-            : `Disabled ${res.updatedCount.toLocaleString()} products — hidden from customer store.`,
+            ? `Enabled ${res.updatedCount.toLocaleString()} products in Cloud Firestore!`
+            : `Disabled ${res.updatedCount.toLocaleString()} products in Cloud Firestore!`,
           targetEnabled ? 'success' : 'info'
         );
       }
@@ -1138,33 +1240,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleDeleteProductClick = (id: string) => {
+    const targetProduct = productsRef.current.find(p => p.id === id);
+    if (!targetProduct) return;
     openConfirmDialog({
       title: 'Delete Product',
-      message: 'Are you sure you want to permanently delete this product from the store catalog?',
+      message: 'Are you sure you want to permanently delete this product from Cloud Firestore and the store catalog?',
       confirmLabel: 'Delete Product',
       destructive: true,
       onConfirm: async () => {
-        await api.deleteProduct(id);
-        setProducts(prev => prev.filter(p => p.id !== id));
-        api.getCategories().then(setCategories).catch(() => {});
-        api.getAdminStats().then(setStats).catch(() => {});
-        onRefreshCustomerStore();
-        showAdminToast('Product deleted.');
+        const ready = await ensureFirebaseAdminReady();
+        if (!ready) return;
+        await deleteProductInFirestore(targetProduct);
+        syncAdminProductsLocally(productsRef.current.filter(p => p.id !== id));
+        showAdminToast('Product deleted from Cloud Firestore.');
       }
     });
   };
 
   const handleClearAllProducts = () => {
     openConfirmDialog({
-      title: 'Delete ALL Products',
-      message: 'Are you sure you want to delete ALL products from your store? Your catalog will become completely empty.',
-      confirmLabel: 'Delete All Products',
+      title: 'Disable All Live Products',
+      message: 'This will disable all enabled products in Cloud Firestore so no products appear on the customer store. Continue?',
+      confirmLabel: 'Disable All Live Products',
       destructive: true,
       onConfirm: async () => {
-        await api.clearAllProducts();
-        await loadData();
-        onRefreshCustomerStore();
-        showAdminToast('All products have been deleted. The catalog is now empty.');
+        const ready = await ensureFirebaseAdminReady();
+        if (!ready) return;
+        await bulkSetProductsEnabledInFirestore(productsRef.current, false);
+        showAdminToast('All live products have been disabled in Cloud Firestore.');
       }
     });
   };
@@ -1172,14 +1275,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleResetProducts = () => {
     openConfirmDialog({
       title: 'Restore Default Catalog',
-      message: 'Restore standard catalog sample products? Existing product customizations may be overwritten.',
+      message: 'Clear Firestore product overrides and restore the default 4,419-item catalog (all disabled)?',
       confirmLabel: 'Restore Defaults',
       destructive: true,
       onConfirm: async () => {
-        await api.resetProducts();
-        await loadData();
-        onRefreshCustomerStore();
-        showAdminToast('Products restored to default catalog.');
+        const ready = await ensureFirebaseAdminReady();
+        if (!ready) return;
+        await resetFirestoreCatalogOverrides();
+        showAdminToast('Cloud Firestore overrides cleared and default catalog restored.');
       }
     });
   };
@@ -1196,13 +1299,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleImportProducts = async (importedProducts: Product[], mode: 'merge' | 'replace') => {
     try {
-      const res = await api.bulkImportProducts(importedProducts, mode);
-      await loadData();
-      onRefreshCustomerStore();
+      const ready = await ensureFirebaseAdminReady();
+      if (!ready) {
+        throw new Error('Firebase Admin authentication is required to import products.');
+      }
+      const res = await bulkImportProductsInFirestore(importedProducts, mode);
+      showAdminToast(`Imported ${res.added} products to Cloud Firestore!`, 'success');
       return res;
     } catch (err: any) {
       console.error("Bulk import failed", err);
-      throw err;
+      throw new Error(parseFirestoreErrorMessage(err));
     }
   };
 
@@ -1240,14 +1346,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleUpdateStock = async (id: string, newStock: number) => {
+    const targetProduct = productsRef.current.find(p => p.id === id);
+    if (!targetProduct) return;
     try {
-      const updated = await api.updateStock(id, undefined, newStock);
-      setProducts(prev => prev.map(p => (p.id === id ? { ...p, stock: updated?.stock ?? newStock } : p)));
-      api.getAdminStats().then(setStats).catch(() => {});
-      onRefreshCustomerStore();
-      showAdminToast(`Stock updated to ${updated?.stock ?? newStock}.`, 'info');
+      const ready = await ensureFirebaseAdminReady();
+      if (!ready) return;
+      const updated = await updateProductStockInFirestore(targetProduct, newStock);
+      const nextList = productsRef.current.map(p => (p.id === id ? { ...p, stock: updated.stock } : p));
+      syncAdminProductsLocally(nextList);
+      showAdminToast(`Stock updated to ${updated.stock} in Cloud Firestore.`, 'info');
     } catch (err: any) {
-      showAdminToast(err?.message || 'Failed to update stock.', 'error');
+      showAdminToast(parseFirestoreErrorMessage(err) || 'Failed to update stock.', 'error');
     }
   };
 
@@ -1851,6 +1960,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* Main Admin Content Container */}
       <main className="max-w-7xl mx-auto px-4 py-6 flex-1 w-full space-y-6">
+
+        {/* Firebase Admin Auth Prompt (shown only until signed in with an authorized Google Admin account) */}
+        {!isFirebaseAdmin && (
+          <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+            <div className="flex items-start gap-2.5 text-xs text-amber-950">
+              <ShieldCheck className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-extrabold">Connect Google Admin Account for Live Firestore Sync</p>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  {firebaseUser
+                    ? `Signed in as ${firebaseUser.email}, which is not listed as an authorized store admin.`
+                    : 'Sign in once with your authorized Google Admin account so product enable/disable changes publish live to all customer devices.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleConnectFirebaseAdmin}
+              disabled={firebaseAuthBusy}
+              className="bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs px-4 py-2 rounded-xl shadow-xs transition-all shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              {firebaseAuthBusy ? 'Connecting...' : 'Sign in with Google'}
+            </button>
+          </div>
+        )}
 
         {/* 1. OVERVIEW TAB */}
         {activeTab === 'overview' && (
@@ -8449,7 +8583,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     await confirmDialog.onConfirm(confirmInputValue);
                     setConfirmDialog(null);
                   } catch (err: any) {
-                    showAdminToast(err?.message || 'Action failed. Please try again.', 'error');
+                    showAdminToast(parseFirestoreErrorMessage(err) || 'Action failed. Please try again.', 'error');
                   } finally {
                     setConfirmBusy(false);
                   }

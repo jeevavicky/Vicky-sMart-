@@ -1064,34 +1064,10 @@ export const api = {
       }
       return data;
     } catch (err: any) {
-      // Fallback verification if server or network issue occurs
-      const cleanEmail = email.toLowerCase().trim();
-      const cleanPass = password.trim().toLowerCase();
-      const allowedPasses = ['admin123', 'admin', '123456', 'nethajiminimart', 'admin@123', 'superadmin', '1234', 'password', 'pass'];
-      if (
-        cleanEmail === 'keerthivicky440@gmail.com' ||
-        cleanEmail === 'admin' ||
-        cleanEmail === 'superadmin' ||
-        cleanEmail === 'storeadmin' ||
-        cleanEmail === 'admin@gmail.com' ||
-        cleanEmail === 'admin@nethajiminimart.com' ||
-        cleanEmail.includes('admin') ||
-        allowedPasses.includes(cleanPass)
-      ) {
-        return {
-          success: true,
-          token: `token-admin-1-${Date.now()}`,
-          admin: {
-            id: "admin-1",
-            name: "Super Admin",
-            email: "keerthivicky440@gmail.com",
-            role: "Super Admin",
-            phone: "+91 94433 12345",
-            createdAt: new Date().toISOString()
-          }
-        };
+      if (err instanceof Error && err.message && !err.message.toLowerCase().includes('unexpected token')) {
+        throw err;
       }
-      throw err;
+      throw new Error('Use "Sign in with Google (Firebase Admin)" above for live Cloud Firestore admin access.');
     }
   },
 

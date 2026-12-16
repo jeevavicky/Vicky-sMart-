@@ -2,6 +2,9 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { motion } from 'motion/react';
 import { Product, Category, CartItem, Order, StoreSettings, AdminUser, BannerSlide, QuadCardGroup, SliderConfig, HomepageSectionKey, DeliveryLocation } from './types';
 import { api } from './services/api';
+import { signOutFirebaseAdmin } from './firebase';
+import { subscribeToEnabledProducts } from './services/firestoreProducts';
+import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary';
 
 import { Header } from './components/Header';
 import { CategoryGrid } from './components/CategoryGrid';
@@ -374,17 +377,15 @@ export default function App() {
       setLoading(true);
     }
     try {
-      const [stData, catData, prodData, bannerData, quadData, sliderData] = await Promise.all([
+      const [stData, catData, bannerData, quadData, sliderData] = await Promise.all([
         api.getSettings(),
         api.getCategories(),
-        api.getProducts(),
         api.getBanners().catch(() => []),
         api.getQuadGroups().catch(() => []),
         api.getSliderConfig().catch(() => null)
       ]);
       setSettings(stData);
       setCategories(catData);
-      setProducts(prodData.filter(p => p.isEnabled === true));
       setBanners(bannerData);
       setQuadGroups(quadData);
       if (sliderData) setSliderConfig(sliderData);
@@ -400,6 +401,31 @@ export default function App() {
   useEffect(() => {
     fetchStoreData();
   }, []);
+
+  // Real-time Cloud Firestore listener for customer-visible enabled products across all devices
+  useEffect(() => {
+    const unsubscribe = subscribeToEnabledProducts(
+      (enabledProducts) => {
+        setProducts(enabledProducts);
+      },
+      (err) => {
+        console.error('Firestore live storefront listener error:', err);
+      }
+    );
+    return () => {
+      unsubscribe();
+    };
+  }, []);
+
+  // Keep category counts synchronized with live Firestore enabled products
+  const liveCategories = useMemo(() => {
+    return categories.map((cat) => ({
+      ...cat,
+      itemCount: products.filter(
+        (p) => p.category.toLowerCase().trim() === cat.name.toLowerCase().trim()
+      ).length,
+    }));
+  }, [categories, products]);
 
   // Real-time Global EventSource SSE connection to sync Delivery Partner updates
   useEffect(() => {
@@ -745,6 +771,7 @@ export default function App() {
   };
 
   const handleAdminLogout = () => {
+    void signOutFirebaseAdmin().catch(() => {});
     setAdminUser(null);
     try {
       localStorage.removeItem('nethaji_admin_user');
@@ -772,7 +799,7 @@ export default function App() {
   // Render Admin Dashboard if Admin Mode active
   if (isAdminMode) {
     return (
-      <>
+      <FirebaseErrorBoundary>
         <AdminDashboard
           currentAdmin={adminUser}
           onLogoutAdmin={handleAdminLogout}
@@ -790,13 +817,14 @@ export default function App() {
           onClose={() => setAdminAuthModalOpen(false)}
           onSuccess={handleAdminAuthSuccess}
         />
-      </>
+      </FirebaseErrorBoundary>
     );
   }
 
   const isStoreReady = !loading && Boolean(settings);
 
   return (
+    <FirebaseErrorBoundary>
     <CartAnimationProvider>
       {/* Opening Splash Screen Overlay (single stable mount so animation plays uninterrupted) */}
       {(showSplash || !isStoreReady) && (
@@ -840,7 +868,7 @@ export default function App() {
       {/* Store Header */}
       <Header
         settings={settings}
-        categories={categories}
+        categories={liveCategories}
         products={products}
         cartCount={cartCount}
         cartSubtotal={cartSubtotal}
@@ -881,7 +909,7 @@ export default function App() {
         {/* Promotional Video-Inspired Carousel Banner Slider */}
         <PromoPeekSlider
           slides={banners}
-          categories={categories}
+          categories={liveCategories}
           onSelectCategory={handleSelectCategoryAndOpenPage}
           onExploreOffers={() => setFilterOfferOnly(true)}
           onOpenTrending={() => setTrendingModalOpen(true)}
@@ -893,7 +921,7 @@ export default function App() {
         {/* Category-First Showcase matching reference layout */}
         <CategoryGrid
           key="sec-categories"
-          categories={categories}
+          categories={liveCategories}
           activeCategory={activeCategory}
           onSelectCategory={handleSelectCategoryAndOpenPage}
           onOpenAllCategories={() => setAllCategoriesModalOpen(true)}
@@ -1317,7 +1345,7 @@ export default function App() {
       <AllCategoriesModal
         isOpen={allCategoriesModalOpen}
         onClose={() => setAllCategoriesModalOpen(false)}
-        categories={categories}
+        categories={liveCategories}
         products={products}
         onSelectCategory={(catName) => {
           setAllCategoriesModalOpen(false);
@@ -1332,7 +1360,7 @@ export default function App() {
         isOpen={categoryPageModalOpen}
         onClose={() => setCategoryPageModalOpen(false)}
         categoryName={activeCategory}
-        categories={categories}
+        categories={liveCategories}
         products={products}
         cart={cart.reduce((acc, item) => ({ ...acc, [item.product.id]: item.quantity }), {})}
         wishlistIds={wishlist.map((p) => p.id)}
@@ -1378,7 +1406,7 @@ export default function App() {
       <CustomerSuggestionModal
         isOpen={suggestionModalOpen}
         onClose={() => setSuggestionModalOpen(false)}
-        categories={categories}
+        categories={liveCategories}
         settings={settings}
         currentUserPhone={currentUserPhone}
         onSelectCategory={handleSelectCategoryAndOpenPage}
@@ -1409,5 +1437,6 @@ export default function App() {
         <div className="min-h-screen bg-[#14743B]" aria-hidden="true" />
       )}
     </CartAnimationProvider>
+    </FirebaseErrorBoundary>
   );
 }

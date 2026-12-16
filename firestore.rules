@@ -1,0 +1,169 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Default-Deny Catch-All (Principle of Least Privilege)
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_.-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'keerthivicky440@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() ||
+             (isVerified() &&
+              exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+              get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin');
+    }
+
+    function hasRequiredProductFields(data) {
+      return data.keys().hasAll([
+        'id',
+        'name',
+        'category',
+        'brand',
+        'mrp',
+        'price',
+        'unit',
+        'image',
+        'rating',
+        'reviewsCount',
+        'stock',
+        'description',
+        'sku',
+        'isEnabled',
+        'isPopular',
+        'isOffer',
+        'isOneRupeeZone',
+        'isOrganic',
+        'isDeleted',
+        'tags',
+        'updatedAt'
+      ]);
+    }
+
+    function hasOnlyAllowedProductFields(data) {
+      return data.keys().hasOnly([
+        'id',
+        'name',
+        'category',
+        'brand',
+        'mrp',
+        'price',
+        'unit',
+        'image',
+        'rating',
+        'reviewsCount',
+        'stock',
+        'description',
+        'sku',
+        'isEnabled',
+        'isPopular',
+        'isOffer',
+        'isOneRupeeZone',
+        'isOrganic',
+        'isDeleted',
+        'tags',
+        'updatedAt'
+      ]);
+    }
+
+    function isValidProduct(data, productId) {
+      return hasRequiredProductFields(data) &&
+             hasOnlyAllowedProductFields(data) &&
+             data.id is string && data.id == productId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+             data.brand is string && data.brand.size() <= 100 &&
+             data.mrp is number && data.mrp >= 0 && data.mrp <= 10000000 &&
+             data.price is number && data.price >= 0 && data.price <= 10000000 &&
+             data.unit is string && data.unit.size() <= 120 &&
+             data.image is string && data.image.size() <= 400000 &&
+             data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+             data.reviewsCount is number && data.reviewsCount >= 0 && data.reviewsCount <= 10000000 &&
+             data.stock is number && data.stock >= 0 && data.stock <= 10000000 &&
+             data.description is string && data.description.size() <= 2000 &&
+             data.sku is string && data.sku.size() <= 80 &&
+             data.isEnabled is bool &&
+             data.isPopular is bool &&
+             data.isOffer is bool &&
+             data.isOneRupeeZone is bool &&
+             data.isOrganic is bool &&
+             data.isDeleted is bool &&
+             data.tags is list && data.tags.size() <= 15 &&
+             data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidAdminAccount(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'role', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'email', 'name', 'role', 'updatedAt']) &&
+             data.uid is string && data.uid == adminId &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.role is string && data.role == 'admin' &&
+             data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    // ===============================================================
+    // /products/{productId}
+    // Customers can only read/query enabled products (isEnabled == true).
+    // Only authenticated authorized admins can read all or modify products.
+    // ===============================================================
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (existing().isEnabled == true || isAdmin());
+      allow list: if resource.data.isEnabled == true || isAdmin();
+      allow create: if isAdmin() && isValidId(productId) && isValidProduct(incoming(), productId);
+      allow update: if isAdmin() &&
+                       isValidId(productId) &&
+                       isValidProduct(incoming(), productId) &&
+                       incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // ===============================================================
+    // /admins/{adminId}
+    // Authorized admin registry keyed by Firebase Auth UID.
+    // ===============================================================
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isBootstrapAdmin() && isValidId(adminId) && isValidAdminAccount(incoming(), adminId);
+      allow update: if isBootstrapAdmin() &&
+                       isValidId(adminId) &&
+                       isValidAdminAccount(incoming(), adminId) &&
+                       incoming().uid == existing().uid;
+      allow delete: if isBootstrapAdmin() && isValidId(adminId) && adminId != request.auth.uid;
+    }
+  }
+}

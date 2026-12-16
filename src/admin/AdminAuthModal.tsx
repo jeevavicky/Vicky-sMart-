@@ -6,6 +6,8 @@ import {
 } from 'lucide-react';
 import { AdminUser } from '../types';
 import { api } from '../services/api';
+import { signInAdminWithGoogle, signOutFirebaseAdmin } from '../firebase';
+import { checkIsAuthorizedFirebaseAdmin } from '../services/firestoreProducts';
 
 interface AdminAuthModalProps {
   isOpen: boolean;
@@ -55,7 +57,42 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // 1. LOGIN HANDLER
+  // 1. LOGIN HANDLERS
+  const handleGoogleAdminLogin = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLoading(true);
+    try {
+      const fbUser = await signInAdminWithGoogle();
+      const authorized = await checkIsAuthorizedFirebaseAdmin(fbUser);
+      if (!authorized) {
+        await signOutFirebaseAdmin();
+        setErrorMsg(
+          `Signed in as ${fbUser.email || 'unknown account'}, which is not an authorized Vicky's Mart Admin account.`
+        );
+        return;
+      }
+      const adminProfile: AdminUser = {
+        id: fbUser.uid,
+        name: fbUser.displayName || 'Store Admin',
+        email: fbUser.email || '',
+        role: 'Super Admin',
+        createdAt: new Date().toISOString(),
+      };
+      setSuccessMsg(`Authenticated with Firebase as ${adminProfile.email}!`);
+      setTimeout(() => {
+        onSuccess(adminProfile);
+      }, 350);
+    } catch (err: any) {
+      const msg = err?.code === 'auth/popup-closed-by-user'
+        ? 'Google sign-in popup was closed before completing.'
+        : (err?.message || 'Google Admin sign-in failed.');
+      setErrorMsg(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -340,6 +377,33 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
           {/* LOGIN FORM */}
           {activeTab === 'login' && (
             <form onSubmit={handleLoginSubmit} className="space-y-4">
+              {/* Recommended Firebase Google Admin Sign-In for Cloud Firestore Sync */}
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={handleGoogleAdminLogin}
+                  disabled={loading}
+                  className="w-full bg-white hover:bg-slate-50 text-slate-900 border-2 border-emerald-600/30 hover:border-emerald-600 font-extrabold text-xs py-3 px-4 rounded-xl transition-all shadow-xs flex items-center justify-center gap-2.5 disabled:opacity-60 cursor-pointer"
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
+                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z" />
+                    <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z" />
+                    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z" />
+                  </svg>
+                  <span>Sign in with Google (Firebase Admin)</span>
+                </button>
+                <p className="text-[10px] text-center text-slate-500">
+                  Required to publish live product enable/disable changes to Cloud Firestore across all devices.
+                </p>
+              </div>
+
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-slate-200"></div>
+                <span className="shrink mx-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">or staff credentials</span>
+                <div className="flex-grow border-t border-slate-200"></div>
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">Admin Email or Username</label>
                 <div className="relative">
